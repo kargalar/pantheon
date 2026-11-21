@@ -37,6 +37,7 @@
     <Border x:Name="VideoFrame" Grid.Row="1" Grid.Column="0" Margin="0,8,0,0" CornerRadius="0" Background="#090909" BorderThickness="0" ClipToBounds="True">
       <Grid>
         <local:ToneMappedVideoView x:Name="VideoSurface" />
+        <Image x:Name="OutgoingVideoFrame" Stretch="Uniform" IsVisible="False" IsHitTestVisible="False" />
         <StackPanel x:Name="DropHint" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="10" IsHitTestVisible="False">
           <Border Width="60" Height="60" CornerRadius="20" Background="#222222" HorizontalAlignment="Center">
             <TextBlock Text="▶" FontSize="23" Foreground="{DynamicResource AccentBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
@@ -46,8 +47,18 @@
         </StackPanel>
         <Border x:Name="InteractiveSubtitleHost" IsVisible="False" HorizontalAlignment="Center" VerticalAlignment="Bottom"
                 Background="Transparent" CornerRadius="10" Padding="12,4" />
-        <Border x:Name="DropOverlay" IsVisible="False" Background="#B0141414" CornerRadius="18">
-          <TextBlock x:Name="DropOverlayText" Text="{x:Static core:UiText.DropAVideoOrSubtitleFile}" FontSize="18" Foreground="#F2F2F2" HorizontalAlignment="Center" VerticalAlignment="Center" />
+        <Border x:Name="DropOverlay" IsVisible="False" IsHitTestVisible="False" Background="#B0141414" CornerRadius="18">
+          <Grid>
+            <TextBlock x:Name="DropOverlayText" Text="{x:Static core:UiText.DropAVideoOrSubtitleFile}" FontSize="18" Foreground="#F2F2F2" HorizontalAlignment="Center" VerticalAlignment="Center" />
+            <Grid x:Name="VideoDropZones" IsVisible="False" RowDefinitions="*,*" Margin="12">
+              <Border x:Name="PlayDropZone" CornerRadius="12" BorderThickness="2" Margin="0,0,0,4">
+                <TextBlock Text="{x:Static core:UiText.DropVideoToPlay}" FontSize="18" FontWeight="SemiBold" Foreground="#F2F2F2" HorizontalAlignment="Center" VerticalAlignment="Center" />
+              </Border>
+              <Border x:Name="QueueDropZone" Grid.Row="1" CornerRadius="12" BorderThickness="2" Margin="0,4,0,0">
+                <TextBlock Text="{x:Static core:UiText.DropVideoToQueue}" FontSize="18" FontWeight="SemiBold" Foreground="#F2F2F2" HorizontalAlignment="Center" VerticalAlignment="Center" />
+              </Border>
+            </Grid>
+          </Grid>
         </Border>
         <Border x:Name="CaptureNotification" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="16"
                 IsVisible="False" IsHitTestVisible="False"

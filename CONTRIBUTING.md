@@ -9,7 +9,7 @@ Before submitting a pull request:
 ```powershell
 dotnet format .\Pantheon.slnx --verify-no-changes
 dotnet test .\Pantheon.slnx -c Release
-dotnet publish .\src\VideoPlayer\VideoPlayer.csproj -c Release -r win-x64 --self-contained true -o .\dist\Pantheon
+dotnet publish .\src\VideoPlayer\VideoPlayer.csproj -c Release -r win-x64 --self-contained true -o .\dist\Panteon
 ```
 
 Run the relevant Windows runtime check for changes to rendering or subtitle automation; see [the guide](docs/usage.md#build-and-tests). Real speech synchronization tests need the optional subtitle bundle. Describe what changed and the checks you ran. Do not commit generated builds, profiles, logs, API keys or copyrighted media.

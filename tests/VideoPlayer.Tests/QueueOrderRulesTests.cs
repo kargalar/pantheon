@@ -48,6 +48,17 @@ public sealed class QueueOrderRulesTests
     }
 
     [Fact]
+    public void TakeNextAvailablePath_LeavesQueueIntactWhenAnotherItemHasBecomeNext()
+    {
+        var queue = new List<string> { "missing.mkv", "new-next.mkv", "old-next.mkv" };
+
+        var next = QueueOrderRules.TakeNextAvailablePath(queue, path => path != "missing.mkv", expectedPath: "old-next.mkv");
+
+        Assert.Null(next);
+        Assert.Equal(["missing.mkv", "new-next.mkv", "old-next.mkv"], queue);
+    }
+
+    [Fact]
     public void AppendUniquePathsAddsOnlyNewPathsIgnoringCase()
     {
         var existing = Path.GetFullPath("existing.mp4");

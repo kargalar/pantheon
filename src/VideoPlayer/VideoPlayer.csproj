@@ -6,7 +6,7 @@
     <Product>Pantheon</Product>
     <Description>A minimalist Windows video player with smart subtitles and frame previews.</Description>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <ImplicitUsings>enable</ImplicitUsings>

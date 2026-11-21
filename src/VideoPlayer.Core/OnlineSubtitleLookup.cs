@@ -8,13 +8,17 @@ public sealed class OnlineSubtitleLookup(OpenSubtitlesClient repository, Subtitl
 {
     public async Task<OnlineSubtitleResult?> FindAsync(
         string videoPath, string language, string apiKey, bool refresh,
-        Action<OnlineSubtitleStage>? reportStage, CancellationToken cancellationToken)
+        Action<OnlineSubtitleStage>? reportStage, CancellationToken cancellationToken,
+        bool allowMissingApiKey = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var downloadedPath = cache.DownloadPath(videoPath, language);
         if (!refresh && SubtitleFileCache.IsValidSrt(downloadedPath)) return new(downloadedPath, true);
         if (string.IsNullOrWhiteSpace(apiKey))
+        {
+            if (allowMissingApiKey) return null;
             throw new InvalidOperationException(UiText.OpenSubtitlesKeyRequired);
+        }
 
         reportStage?.Invoke(OnlineSubtitleStage.Searching);
         var candidate = await repository.FindAsync(videoPath, language, apiKey, cancellationToken);

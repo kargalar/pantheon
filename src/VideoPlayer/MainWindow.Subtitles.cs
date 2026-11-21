@@ -261,9 +261,9 @@ public sealed partial class MainWindow
         {
             if (isCurrent()) SetSubtitleAutomationStatus(stage == OnlineSubtitleStage.Searching
                 ? UiText.SearchingOpenSubtitlesForMovieOrEpisodeSubtitles : UiText.DownloadingSubtitlesFromOpenSubtitles);
-        }, token);
+        }, token, allowMissingApiKey: !refresh);
         if (!isCurrent()) return null;
-        if (result is null)
+        if (result is null && !string.IsNullOrWhiteSpace(apiKey))
         {
             SetSubtitleAutomationStatus(UiText.OnlineSubtitleNotFound);
         }

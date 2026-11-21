@@ -110,7 +110,7 @@ public sealed class ToneMappedVideoView : OpenGlView
         encoded.SaveTo(output);
     }
 
-    public async Task<Bitmap> CapturePreviewFrameAsync(int targetWidth)
+    public async Task<Bitmap> CapturePreviewFrameAsync(int targetWidth, TimeSpan? timeout = null)
     {
         VerifyAccess();
         if (_captureRequest is not null) throw new InvalidOperationException("A frame capture is already pending.");
@@ -128,7 +128,7 @@ public sealed class ToneMappedVideoView : OpenGlView
         {
             _captureRequest = request;
             RequestNextFrameRendering();
-            pixels = await request.Completion.Task.WaitAsync(CaptureTimeout);
+            pixels = await request.Completion.Task.WaitAsync(timeout ?? CaptureTimeout);
         }
         finally
         {

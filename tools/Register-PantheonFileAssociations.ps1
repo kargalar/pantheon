@@ -6,7 +6,7 @@ $ErrorActionPreference = "Stop"
 
 if ([string]::IsNullOrWhiteSpace($PantheonPath)) {
     $publishedApp = Join-Path $PSScriptRoot "Pantheon.exe"
-    $projectBuild = Join-Path $PSScriptRoot "..\dist\Pantheon\Pantheon.exe"
+    $projectBuild = Join-Path $PSScriptRoot "..\dist\Panteon\Pantheon.exe"
     $PantheonPath = if (Test-Path -LiteralPath $publishedApp) { $publishedApp } else { $projectBuild }
 }
 

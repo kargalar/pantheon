@@ -6,7 +6,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $workspaceDirectory = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $releaseDirectory = Join-Path $workspaceDirectory "artifacts/releases/$Version"
-$publishDirectory = Join-Path $releaseDirectory 'Pantheon'
+$publishDirectory = Join-Path $releaseDirectory 'Panteon'
 $archivePath = Join-Path $releaseDirectory 'Pantheon-win-x64.zip'
 
 if (Test-Path -LiteralPath $publishDirectory) {

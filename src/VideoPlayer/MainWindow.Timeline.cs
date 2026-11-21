@@ -66,7 +66,8 @@ public sealed partial class MainWindow
         SeekSlider.PointerCaptureLost += (_, _) => EndTimelineDrag();
         SeekSlider.ValueChanged += (_, e) =>
         {
-            if (_updatingTimeline || _isDraggingSeek || _currentVideo is null) return;
+            if (_updatingTimeline || _isDraggingSeek || _currentVideo is null ||
+                _videoLoadPending || _endOfFileHandled || _videoDuration <= 0) return;
             ResetDiscreteSeekBurst();
             _pendingResume = null;
             _pendingResumeStartPositionSeconds = null;
@@ -122,7 +123,8 @@ public sealed partial class MainWindow
 
     private void OnTimelinePressed(object? sender, PointerPressedEventArgs e)
     {
-        if (e.KeyModifiers != KeyModifiers.None || _currentVideo is null || !e.GetCurrentPoint(SeekSlider).Properties.IsLeftButtonPressed) return;
+        if (e.KeyModifiers != KeyModifiers.None || _currentVideo is null || _videoLoadPending ||
+            _endOfFileHandled || _videoDuration <= 0 || !e.GetCurrentPoint(SeekSlider).Properties.IsLeftButtonPressed) return;
         ResetDiscreteSeekBurst();
         _seekDuration = Player.GetProperty<double>("duration");
         if (!double.IsFinite(_seekDuration) || _seekDuration <= 0) return;
@@ -460,7 +462,7 @@ public sealed partial class MainWindow
         SeekPreviewPanel.IsVisible = false;
         ClearSeekPreview();
         TrimPreviewCacheAroundPosition(_seekTarget);
-        if (!_timelineClosing)
+        if (!_timelineClosing && !_endOfFileHandled)
         {
             Player.Seek(_seekTarget, SeekOption.Absolute | SeekOption.Exact).Invoke();
             ShowBottomTemporarily();

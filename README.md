@@ -85,7 +85,7 @@ dotnet run --project .\src\VideoPlayer\VideoPlayer.csproj
 
 ```powershell
 dotnet test .\Pantheon.slnx -c Release
-dotnet publish .\src\VideoPlayer\VideoPlayer.csproj -c Release -r win-x64 --self-contained true -o .\dist\Pantheon
+dotnet publish .\src\VideoPlayer\VideoPlayer.csproj -c Release -r win-x64 --self-contained true -o .\dist\Panteon
 ```
 
 Source builds can play videos without the optional synchronization bundle. To prepare that bundle, install Python and FFmpeg (including ffprobe), run `.\tools\Build-SubtitleTools.ps1`, then build again. To create the portable ZIP with license notices and a SHA-256 checksum, run `.\tools\Build-Release.ps1`.

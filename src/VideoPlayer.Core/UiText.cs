@@ -83,6 +83,8 @@ public static class UiText
     public const string DragToSeekHoldAndPullUpwardFor = "Drag to seek; hold and pull upward for frame previews";
     public const string DropASubtitleFileWhileAVideoIs = "Drop a subtitle file while a video is playing";
     public const string DropAVideoHere = "Drop a video here";
+    public const string DropVideoToPlay = "Drop to play now";
+    public const string DropVideoToQueue = "Drop to add to queue";
     public const string DropAVideoOrSubtitleFile = "Drop a video or subtitle file";
     public const string EnableHardwareAcceleration = "Enable hardware acceleration";
     public const string OpenSubtitlesKeyRequired = "Enter your OpenSubtitles API key in Settings > Subtitles to find subtitles online.";

@@ -12,6 +12,7 @@ using HanumanInstitute.LibMpv;
 using HanumanInstitute.LibMpv.Core;
 using VideoPlayer.Core;
 using System.Globalization;
+using System.Diagnostics;
 using System.Text;
 
 namespace VideoPlayer;
@@ -34,7 +35,7 @@ public sealed partial class MainWindow : Window
     private const ulong ChapterObservationId = 3;
     private const int MaximumChapterCount = 10_000;
     private static readonly TimeSpan CursorHideDelay = TimeSpan.FromSeconds(3);
-    private static readonly TimeSpan BottomActivityVisibilityDuration = TimeSpan.FromSeconds(3);
+    private static readonly TimeSpan BottomActivityVisibilityDuration = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan PanelFadeDuration = TimeSpan.FromMilliseconds(120);
     private static readonly TimeSpan PlaybackStatusFailureLogDelay = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan PreferenceUpdateDebounce = TimeSpan.FromMilliseconds(120);
@@ -61,17 +62,27 @@ public sealed partial class MainWindow : Window
     private readonly Task _playbackProgressLoadTask;
     private Task _queuePersistenceTask = Task.CompletedTask;
     private Task _captureTask = Task.CompletedTask;
+    private readonly DispatcherTimer _videoTransitionTimer = new() { Interval = TimeSpan.FromMilliseconds(16) };
+    private readonly Stopwatch _videoTransitionClock = new();
+    private readonly TranslateTransform _incomingVideoTransform = new();
+    private readonly TranslateTransform _outgoingVideoTransform = new();
+    private Bitmap? _outgoingVideoBitmap;
+    private long _transitionMediaGeneration = -1;
     private Bitmap? _captureThumbnail;
     private bool _isCapturingFrame;
     private IReadOnlyList<string> _startupVideoPaths = Array.Empty<string>();
     private readonly List<string> _queuedVideos = [];
+    private readonly Stack<string> _mediaHistory = new();
+    private WindowsMediaControls? _mediaControls;
     private bool _queueItemsDirty = true;
+    private bool _queueNeedsPersistence;
     private long _queueScanGeneration;
     private long _queuePersistenceGeneration;
     private CancellationTokenSource? _queueScanCancellation;
     private CancellationTokenSource? _playlistLoadCancellation;
     private long _loadRequestGeneration;
     private long _mediaLoadGeneration;
+    private bool _videoLoadPending;
     private long _subtitleSelectionGeneration;
     private ActivePlaylistEntry? _activePlaylistEntry;
     private readonly HashSet<string> _loadedSubtitles = new(StringComparer.OrdinalIgnoreCase);
@@ -109,6 +120,7 @@ public sealed partial class MainWindow : Window
     private double? _pendingResumeTargetPositionSeconds;
     private DateTime _lastProgressSave = DateTime.MinValue;
     private bool _endOfFileHandled;
+    private bool _shutdownComplete;
     private bool _playbackStatusUnavailableLogged;
     private bool _activeVideoDecoderLogged;
     private DateTime _playbackStatusUnavailableSince = DateTime.MinValue;
@@ -163,6 +175,10 @@ public sealed partial class MainWindow : Window
         _subtitleHttpClient = subtitleHttpClient;
         _startupVideoPaths = MediaPathRules.ResolveExistingVideoPaths(startupVideoPaths);
         InitializeComponent();
+        VideoSurface.RenderTransform = _incomingVideoTransform;
+        OutgoingVideoFrame.RenderTransform = _outgoingVideoTransform;
+        _videoTransitionTimer.Tick += OnVideoTransitionTick;
+        Player.FileLoaded += OnTransitionFileLoaded;
         Player.StartFile += OnPlayerStartFile;
         Player.EndFile += OnPlayerEndFile;
         Player.PropertyChanged += OnPlayerPropertyChanged;
@@ -274,55 +290,87 @@ public sealed partial class MainWindow : Window
         AddHandler(PointerPressedEvent, OnResizePointerPressed, RoutingStrategies.Tunnel);
         Opened += OnOpened;
         PropertyChanged += OnWindowPropertyChanged;
-        Closed += async (_, _) =>
+        Closing += async (_, e) =>
         {
+            if (_shutdownComplete) return;
+            e.Cancel = true;
+            if (_timelineClosing) return;
             _timelineClosing = true;
-            CancelSubtitleAutomation();
-            _subtitleHttpClient.Dispose();
-            _queueScanGeneration++;
-            _queueScanCancellation?.Cancel();
-            _loadRequestGeneration++;
-            CancelPendingPlaylistLoad();
-            EndTimelineDrag();
-            _seekTimer.Stop();
-            SaveCurrentProgress(force: true);
-            _keyboardHook?.Dispose();
-            _mouseHook?.Dispose();
-            _monitorBrightness?.Dispose();
-            _progressTimer.Stop();
-            _preferencesUpdateTimer.Stop();
-            _queuePersistenceTimer.Stop();
-            FlushPreferences();
-            Player.StartFile -= OnPlayerStartFile;
-            Player.EndFile -= OnPlayerEndFile;
-            Player.PropertyChanged -= OnPlayerPropertyChanged;
-            Player.UnobserveProperty(TrackListObservationId);
-            Player.UnobserveProperty(ChapterListObservationId);
-            Player.UnobserveProperty(ChapterObservationId);
-            _captureNotificationTimer.Stop();
-            _volumeNotificationTimer.Stop();
-            _captureThumbnail?.Dispose();
-            _captureThumbnail = null;
-            _subtitleSyncNotificationTimer.Stop();
-            _cursorHideTimer.Stop();
-            _bottomActivityVisibilityTimer.Stop();
-            _panelFadeTimer.Stop();
-            await _previewTask;
-            await _captureTask;
+            await Task.Yield();
             try
             {
-                await _playbackProgressStore.FlushAsync();
+                await PrepareToCloseAsync();
             }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            finally
             {
-                AppLogger.Error("Playback progress could not be saved during shutdown", exception);
+                _shutdownComplete = true;
+                Close();
             }
-            _queuePersistenceTask = PersistQueueAsync(++_queuePersistenceGeneration);
-            await _queuePersistenceTask;
+        };
+        Closed += (_, _) =>
+        {
             ClearSeekPreview();
             ResetPreviewCache();
             Player.Dispose();
         };
+    }
+
+    private async Task PrepareToCloseAsync()
+    {
+        CancelVideoTransition();
+        Player.FileLoaded -= OnTransitionFileLoaded;
+        CancelSubtitleAutomation();
+        _subtitleHttpClient.Dispose();
+        _queueScanGeneration++;
+        _queueScanCancellation?.Cancel();
+        _loadRequestGeneration++;
+        CancelPendingPlaylistLoad();
+        EndTimelineDrag();
+        _seekTimer.Stop();
+        SaveCurrentProgress(force: true);
+        _keyboardHook?.Dispose();
+        DisposeMediaControls();
+        _mouseHook?.Dispose();
+        _monitorBrightness?.Dispose();
+        _progressTimer.Stop();
+        _preferencesUpdateTimer.Stop();
+        _queuePersistenceTimer.Stop();
+        FlushPreferences();
+        Player.StartFile -= OnPlayerStartFile;
+        Player.EndFile -= OnPlayerEndFile;
+        Player.PropertyChanged -= OnPlayerPropertyChanged;
+        Player.UnobserveProperty(TrackListObservationId);
+        Player.UnobserveProperty(ChapterListObservationId);
+        Player.UnobserveProperty(ChapterObservationId);
+        _captureNotificationTimer.Stop();
+        _volumeNotificationTimer.Stop();
+        _captureThumbnail?.Dispose();
+        _captureThumbnail = null;
+        _subtitleSyncNotificationTimer.Stop();
+        _cursorHideTimer.Stop();
+        _bottomActivityVisibilityTimer.Stop();
+        _panelFadeTimer.Stop();
+        try
+        {
+            await Task.WhenAll(_previewTask, _captureTask);
+        }
+        catch (Exception exception)
+        {
+            AppLogger.Error("Frame operations did not stop cleanly during shutdown", exception);
+        }
+        try
+        {
+            await _playbackProgressStore.FlushAsync();
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            AppLogger.Error("Playback progress could not be saved during shutdown", exception);
+        }
+        if (_queueNeedsPersistence)
+        {
+            _queuePersistenceTask = PersistQueueAsync(++_queuePersistenceGeneration);
+            await _queuePersistenceTask;
+        }
     }
 
     private void ApplyPreferences()
@@ -603,18 +651,23 @@ public sealed partial class MainWindow : Window
         string path,
         bool preserveQueue = false,
         Action? afterLoad = null,
-        bool scanSiblingVideos = true)
+        bool scanSiblingVideos = true,
+        Func<bool>? prepareQueue = null)
     {
-        if (!File.Exists(path) || !MediaPathRules.IsSupportedVideo(path)) return;
+        if (_timelineClosing || !IsAvailableVideo(path)) return;
+        CancelVideoTransition();
         var requestGeneration = ++_loadRequestGeneration;
         CancelPendingPlaylistLoad();
-        if (!_previewTask.IsCompleted || !_playbackProgressLoadTask.IsCompleted || !_captureTask.IsCompleted)
+        if (prepareQueue is not null || !_previewTask.IsCompleted ||
+            !_playbackProgressLoadTask.IsCompleted || !_captureTask.IsCompleted)
         {
-            if (!_previewTask.IsCompleted) EndTimelineDrag();
-            _ = LoadVideoWhenReadyAsync(path, preserveQueue, requestGeneration, afterLoad, scanSiblingVideos);
+            _videoLoadPending = true;
+            EndTimelineDrag();
+            _ = LoadVideoWhenReadyAsync(path, preserveQueue, requestGeneration, afterLoad, scanSiblingVideos, prepareQueue);
             return;
         }
 
+        _videoLoadPending = false;
         LoadVideoCore(path, preserveQueue, scanSiblingVideos);
         afterLoad?.Invoke();
     }
@@ -624,7 +677,26 @@ public sealed partial class MainWindow : Window
         bool preserveQueue,
         long requestGeneration,
         Action? afterLoad,
-        bool scanSiblingVideos)
+        bool scanSiblingVideos,
+        Func<bool>? prepareQueue)
+    {
+        try
+        {
+            await CompleteVideoLoadAsync(path, preserveQueue, requestGeneration, afterLoad, scanSiblingVideos, prepareQueue);
+        }
+        finally
+        {
+            if (requestGeneration == _loadRequestGeneration) _videoLoadPending = false;
+        }
+    }
+
+    private async Task CompleteVideoLoadAsync(
+        string path,
+        bool preserveQueue,
+        long requestGeneration,
+        Action? afterLoad,
+        bool scanSiblingVideos,
+        Func<bool>? prepareQueue)
     {
         try { await _playbackProgressLoadTask; }
         catch (Exception exception) { AppLogger.Error("Playback history could not be loaded", exception); }
@@ -633,22 +705,48 @@ public sealed partial class MainWindow : Window
         try { await _captureTask; }
         catch (Exception exception) { AppLogger.Error("Frame capture did not stop cleanly before loading another video", exception); }
 
-        if (_timelineClosing || requestGeneration != _loadRequestGeneration) return;
+        if (_timelineClosing || requestGeneration != _loadRequestGeneration || !IsAvailableVideo(path)) return;
+
+        Bitmap? frame = null;
+        if (prepareQueue is not null && _currentVideo is not null && !_endOfFileHandled &&
+            WindowState != WindowState.Minimized && VideoFrame.Bounds.Width > 0)
+        {
+            var capture = CaptureTransitionFrameAsync();
+            _captureTask = capture;
+            frame = await capture;
+        }
+
+        if (_timelineClosing || requestGeneration != _loadRequestGeneration || !IsAvailableVideo(path) ||
+            (prepareQueue is not null && !prepareQueue()))
+        {
+            frame?.Dispose();
+            return;
+        }
+
+        if (frame is not null)
+        {
+            _outgoingVideoBitmap = frame;
+            OutgoingVideoFrame.Source = frame;
+            OutgoingVideoFrame.IsVisible = true;
+            _transitionMediaGeneration = _mediaLoadGeneration + 1;
+            _ = FinishVideoTransitionAfterTimeoutAsync(_transitionMediaGeneration);
+        }
         LoadVideoCore(path, preserveQueue, scanSiblingVideos);
         afterLoad?.Invoke();
     }
 
     private void LoadVideoCore(string path, bool preserveQueue, bool scanSiblingVideos)
     {
+        if (!preserveQueue) _mediaHistory.Clear();
         EndTimelineDrag();
         ResetPreviewCache();
         SaveCurrentProgress(force: true);
+        ResetDiscreteSeekBurst();
         if (!preserveQueue && _queuedVideos.Count > 0)
         {
             _queuedVideos.Clear();
             _queueItemsDirty = true;
         }
-        UpdateQueuePanel();
         Interlocked.Increment(ref _mediaLoadGeneration);
         Interlocked.Increment(ref _subtitleSelectionGeneration);
         CancelSubtitleAutomation();
@@ -692,6 +790,7 @@ public sealed partial class MainWindow : Window
         RequestChapterListRefresh();
         Player.SetProperty("pause", false);
         _isPlaying = true;
+        UpdateControlVisibility();
         UpdatePlaybackPollingInterval();
         _progressTimer.Start();
         var fileName = Path.GetFileName(path);
@@ -744,29 +843,43 @@ public sealed partial class MainWindow : Window
 
             if (eventArgs.Reason == HanumanInstitute.LibMpv.Core.MpvEndFileReason.EndOfFile)
             {
-                if (_isPlaying && !_isDraggingSeek && !_endOfFileHandled)
+                var advanceQueue = _isPlaying && !_isDraggingSeek && !_endOfFileHandled && !_videoLoadPending;
+                FinishPlayback();
+                _ = ObserveProgressPersistence(_playbackProgressStore.ScheduleRemove(_currentVideo));
+                ScheduleQueuePersistence();
+                if (advanceQueue)
                     PlayNextQueuedVideo();
-                else
-                {
-                    _endOfFileHandled = true;
-                    _isPlaying = false;
-                    UpdatePlaybackButton();
-                    _progressTimer.Stop();
-                    UpdatePlaybackPollingInterval();
-                }
                 return;
             }
 
-            _endOfFileHandled = true;
-            _isPlaying = false;
-            UpdatePlaybackButton();
-            SeekSlider.IsEnabled = false;
-            _progressTimer.Stop();
-            UpdatePlaybackPollingInterval();
+            FinishPlayback(failed: true);
             AppLogger.Error("Media playback failed", new InvalidOperationException(
                 $"libmpv error {eventArgs.Error} for '{_currentVideo}'."));
             _ = ShowMessageAsync(UiText.CouldNotOpenVideo, UiText.UnsupportedMediaHelp);
         });
+    }
+
+    private void FinishPlayback(bool failed = false)
+    {
+        CancelVideoTransition();
+        _endOfFileHandled = true;
+        EndTimelineDrag();
+        _isPlaying = false;
+        SeekSlider.IsEnabled = false;
+        FindSubtitleButton.IsEnabled = false;
+        SynchronizeSubtitleButton.IsEnabled = false;
+        _subtitleMediaReady = false;
+        CancelSubtitleAutomation();
+        _progressTimer.Stop();
+        if (!failed && _videoDuration > 0)
+        {
+            _updatingTimeline = true;
+            SeekSlider.Value = 100;
+            _updatingTimeline = false;
+            UpdatePlaybackTimeDisplay(_videoDuration, _videoDuration);
+        }
+        UpdatePlaybackButton();
+        UpdateControlVisibility();
     }
 
     private void AddSubtitle(string path, bool showInPlayer = true, bool isAutomatic = false)
@@ -859,16 +972,19 @@ public sealed partial class MainWindow : Window
 
     private void TogglePlayback()
     {
-        if (_currentVideo is null) return;
+        if (_currentVideo is not { } path) return;
         _hoverPaused = false;
-        _isPlaying = !_isPlaying;
-        Player.SetProperty("pause", !_isPlaying);
-        UpdatePlaybackButton();
-        UpdatePlaybackPollingInterval();
+        if (_endOfFileHandled)
+        {
+            LoadVideo(path, preserveQueue: true);
+            return;
+        }
+        SetPlayback(!_isPlaying);
     }
 
     private void UpdatePlaybackButton()
     {
+        UpdateMediaControls();
         var action = _isPlaying ? UiText.Pause : UiText.Play;
         PlayButton.Content = _isPlaying ? "Ⅱ" : "▶";
         AutomationProperties.SetName(PlayButton, action);
@@ -877,7 +993,7 @@ public sealed partial class MainWindow : Window
 
     private void StepFrame(bool forward)
     {
-        if (_currentVideo is null) return;
+        if (_currentVideo is null || _endOfFileHandled) return;
         _pendingResume = null;
         _pendingResumeStartPositionSeconds = null;
         _pendingResumeTargetPositionSeconds = null;
@@ -893,7 +1009,7 @@ public sealed partial class MainWindow : Window
 
     private void Seek(double seconds)
     {
-        if (_currentVideo is null) return;
+        if (_currentVideo is null || _endOfFileHandled || _videoDuration <= 0) return;
         _pendingResume = null;
         _pendingResumeStartPositionSeconds = null;
         _pendingResumeTargetPositionSeconds = null;
@@ -919,6 +1035,22 @@ public sealed partial class MainWindow : Window
         _lastDiscreteSeek = DateTime.MinValue;
     }
 
+    private bool SeekToPercent(double percent)
+    {
+        if (_currentVideo is null || _endOfFileHandled || _isDraggingSeek) return false;
+        if (!double.IsFinite(_videoDuration) || _videoDuration <= 0) return false;
+
+        var targetPosition = TimelinePosition.SecondsFromPercent(percent, _videoDuration);
+        Player.Seek(targetPosition, SeekOption.Absolute | SeekOption.Exact).Invoke();
+        _pendingResume = null;
+        _pendingResumeStartPositionSeconds = null;
+        _pendingResumeTargetPositionSeconds = null;
+        _discreteSeekTarget = targetPosition;
+        _lastDiscreteSeek = DateTime.UtcNow;
+        ShowBottomTemporarily();
+        return true;
+    }
+
     private void ShowBottomTemporarily()
     {
         if (!_preferences.AutoHideBottom) return;
@@ -930,7 +1062,8 @@ public sealed partial class MainWindow : Window
 
     private Task CaptureFrameAsync()
     {
-        if (_timelineClosing || _currentVideo is null || _isCapturingFrame) return Task.CompletedTask;
+        if (_timelineClosing || _currentVideo is null || _endOfFileHandled ||
+            _videoLoadPending || _isCapturingFrame) return Task.CompletedTask;
         if (_isDraggingSeek) EndTimelineDrag();
         var captureTask = CaptureFrameCoreAsync(_currentVideo);
         _captureTask = _captureTask.IsCompleted ? captureTask : Task.WhenAll(_captureTask, captureTask);
@@ -1464,7 +1597,7 @@ public sealed partial class MainWindow : Window
 
     private void NavigateChapter(int direction)
     {
-        if (_chapterCount == 0) return;
+        if (_chapterCount == 0 || _endOfFileHandled) return;
         try
         {
             var currentIndex = Player.GetProperty<int>("chapter");
@@ -1822,7 +1955,8 @@ public sealed partial class MainWindow : Window
         double? positionSeconds = null,
         double? durationSeconds = null)
     {
-        if (_currentVideo is null || (!force && (DateTime.UtcNow - _lastProgressSave).TotalSeconds < 8)) return;
+        if (_currentVideo is null || _endOfFileHandled ||
+            (!force && (DateTime.UtcNow - _lastProgressSave).TotalSeconds < 8)) return;
         try
         {
             if (!PathsEqual(Player.GetProperty<string>("path"), _currentVideo)) return;
@@ -1881,36 +2015,139 @@ public sealed partial class MainWindow : Window
         catch (ArgumentException) { return false; }
     }
 
+    private static bool IsAvailableVideo(string path) => File.Exists(path) && MediaPathRules.IsSupportedVideo(path);
+
     private void PlayNextQueuedVideo()
     {
-        _endOfFileHandled = true;
-        if (_currentVideo is not null)
-            _ = ObserveProgressPersistence(_playbackProgressStore.ScheduleRemove(_currentVideo));
-        var next = QueueOrderRules.TakeNextAvailablePath(_queuedVideos,
-            path => File.Exists(path) && MediaPathRules.IsSupportedVideo(path));
-        _queueItemsDirty = true;
-        UpdateQueuePanel();
-        ScheduleQueuePersistence();
-        if (next is null)
+        var index = _queuedVideos.FindIndex(IsAvailableVideo);
+        if (index < 0)
         {
-            _isPlaying = false;
-            UpdatePlaybackButton();
-            _progressTimer.Stop();
-            UpdatePlaybackPollingInterval();
+            if (_queuedVideos.Count == 0) return;
+            _queuedVideos.Clear();
+            _queueItemsDirty = true;
+            UpdateQueuePanel();
+            ScheduleQueuePersistence();
             return;
         }
 
-        LoadVideo(next, preserveQueue: true);
+        var path = _queuedVideos[index];
+        LoadVideo(path, preserveQueue: true, prepareQueue: () =>
+        {
+            if (QueueOrderRules.TakeNextAvailablePath(_queuedVideos, IsAvailableVideo, expectedPath: path) is null)
+                return false;
+            RememberCurrentMedia(path);
+            _queueItemsDirty = true;
+            return true;
+        });
+    }
+
+    private void PlayPreviousMedia()
+    {
+        while (_mediaHistory.TryPeek(out var previous))
+        {
+            if (!IsAvailableVideo(previous))
+            {
+                _mediaHistory.Pop();
+                continue;
+            }
+
+            LoadVideo(previous, preserveQueue: true, prepareQueue: () =>
+            {
+                _mediaHistory.Pop();
+                if (_currentVideo is { } current && !PathsEqual(current, previous))
+                    _queuedVideos.Insert(0, current);
+                _queueItemsDirty = true;
+                return true;
+            });
+            return;
+        }
+        UpdateMediaControls();
     }
 
     private void PlayQueuedVideo(int index)
     {
         if (index < 0 || index >= _queuedVideos.Count) return;
         var path = _queuedVideos[index];
-        if (!File.Exists(path) || !MediaPathRules.IsSupportedVideo(path)) return;
+        LoadVideo(path, preserveQueue: true, prepareQueue: () =>
+        {
+            if (index >= _queuedVideos.Count || !PathsEqual(_queuedVideos[index], path))
+                index = _queuedVideos.FindIndex(queuedPath => PathsEqual(queuedPath, path));
+            if (index < 0) return false;
+            _queuedVideos.RemoveAt(index);
+            RememberCurrentMedia(path);
+            _queueItemsDirty = true;
+            return true;
+        });
+    }
 
-        RemoveQueuedVideo(index);
-        LoadVideo(path, preserveQueue: true);
+    private void RememberCurrentMedia(string nextPath)
+    {
+        if (_currentVideo is { } current && !PathsEqual(current, nextPath)) _mediaHistory.Push(current);
+    }
+
+    private async Task<Bitmap?> CaptureTransitionFrameAsync()
+    {
+        try
+        {
+            var width = (int)Math.Clamp(VideoFrame.Bounds.Width * RenderScaling, 1, 1920);
+            return await VideoSurface.CapturePreviewFrameAsync(width, TimeSpan.FromMilliseconds(250));
+        }
+        catch (TimeoutException)
+        {
+            return null;
+        }
+        catch (Exception exception)
+        {
+            AppLogger.Error("Video transition frame capture failed", exception);
+            return null;
+        }
+    }
+
+    private void OnTransitionFileLoaded(object? sender, EventArgs e)
+    {
+        var generation = Volatile.Read(ref _mediaLoadGeneration);
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (_timelineClosing || generation != _transitionMediaGeneration || _videoTransitionTimer.IsEnabled ||
+                _currentVideo is not { } path) return;
+            try
+            {
+                if (!PathsEqual(Player.GetProperty<string>("path"), path)) return;
+            }
+            catch (MpvException) { return; }
+            _incomingVideoTransform.X = VideoFrame.Bounds.Width;
+            _videoTransitionClock.Restart();
+            _videoTransitionTimer.Start();
+        }, DispatcherPriority.Background);
+    }
+
+    private async Task FinishVideoTransitionAfterTimeoutAsync(long generation)
+    {
+        await Task.Delay(TimeSpan.FromSeconds(3));
+        if (generation == _transitionMediaGeneration) CancelVideoTransition();
+    }
+
+    private void OnVideoTransitionTick(object? sender, EventArgs e)
+    {
+        var progress = Math.Clamp(_videoTransitionClock.Elapsed.TotalMilliseconds / 360, 0, 1);
+        var eased = 1 - Math.Pow(1 - progress, 3);
+        var width = VideoFrame.Bounds.Width;
+        _incomingVideoTransform.X = width * (1 - eased);
+        _outgoingVideoTransform.X = -width * eased;
+        if (progress >= 1) CancelVideoTransition();
+    }
+
+    private void CancelVideoTransition()
+    {
+        _transitionMediaGeneration = -1;
+        _videoTransitionTimer.Stop();
+        _videoTransitionClock.Reset();
+        _incomingVideoTransform.X = 0;
+        _outgoingVideoTransform.X = 0;
+        OutgoingVideoFrame.IsVisible = false;
+        OutgoingVideoFrame.Source = null;
+        _outgoingVideoBitmap?.Dispose();
+        _outgoingVideoBitmap = null;
     }
 
     private void RemoveQueuedVideo(int index)
@@ -2120,11 +2357,13 @@ public sealed partial class MainWindow : Window
         QueuePanel.SetValue(Grid.ColumnSpanProperty, _queuePanelPinned ? 1 : 2);
         var showQueuePanel = _queuePanelPinned || _queuePanelHoverActive;
         TransitionPanelVisibility(QueuePanel, showQueuePanel, !_queuePanelPinned);
+        UpdateMediaControls();
     }
 
     private void ScheduleQueuePersistence()
     {
         if (_timelineClosing) return;
+        _queueNeedsPersistence = true;
         Interlocked.Increment(ref _queuePersistenceGeneration);
         _queuePersistenceTimer.Stop();
         _queuePersistenceTimer.Start();
@@ -2275,10 +2514,23 @@ public sealed partial class MainWindow : Window
         var canAccept = containsPlaylist || MediaDropRules.CanAccept(containsVideo, containsSubtitle, _currentVideo is not null);
         e.DragEffects = canAccept ? DragDropEffects.Copy : DragDropEffects.None;
         DropOverlay.IsVisible = canAccept;
+        var showVideoZones = canAccept && containsVideo && !containsPlaylist && _currentVideo is not null;
+        VideoDropZones.IsVisible = showVideoZones;
+        DropOverlayText.IsVisible = !showVideoZones;
+        if (showVideoZones)
+        {
+            var queue = IsQueueDrop(e);
+            PlayDropZone.BorderBrush = queue ? Brushes.Transparent : Brushes.White;
+            QueueDropZone.BorderBrush = queue ? Brushes.White : Brushes.Transparent;
+            PlayDropZone.Background = queue ? Brushes.Transparent : Brushes.DimGray;
+            QueueDropZone.Background = queue ? Brushes.DimGray : Brushes.Transparent;
+        }
         if (canAccept)
             DropOverlayText.Text = containsPlaylist ? UiText.OpenPlaylist
                 : containsVideo ? UiText.OpenVideo : UiText.AddSubtitlesToVideo;
     }
+
+    private bool IsQueueDrop(DragEventArgs e) => e.GetPosition(VideoFrame).Y >= VideoFrame.Bounds.Height / 2;
 
     private void OnDragLeave(object? sender, RoutedEventArgs e) => DropOverlay.IsVisible = false;
 
@@ -2298,6 +2550,15 @@ public sealed partial class MainWindow : Window
         var subtitles = paths.Where(MediaPathRules.IsSupportedSubtitle).ToArray();
         if (videos.Length > 0)
         {
+            if (_currentVideo is not null && IsQueueDrop(e))
+            {
+                var addedCount = QueueOrderRules.AppendUniquePaths(_queuedVideos,
+                    videos.Where(path => !PathsEqual(_currentVideo, path)));
+                _queueItemsDirty |= addedCount > 0;
+                UpdateQueuePanel();
+                if (addedCount > 0) ScheduleQueuePersistence();
+                return;
+            }
             LoadVideo(videos[0], afterLoad: () =>
             {
                 var addedCount = QueueOrderRules.AppendUniquePaths(_queuedVideos, videos.Skip(1));
@@ -2370,12 +2631,60 @@ public sealed partial class MainWindow : Window
                 _mouseHook = new WindowsMouseHook(handle, HandleMouseGesture, OnMouseClickOutsideWindow);
                 _monitorBrightness = new WindowsMonitorBrightness(handle);
                 InitializeBrightness();
+                try
+                {
+                    _mediaControls = new WindowsMediaControls(handle, OnMediaButtonPressed);
+                    UpdateMediaControls();
+                }
+                catch (Exception exception)
+                {
+                    AppLogger.Error("Windows media controls could not start", exception);
+                }
             }
         }
         catch (Exception exception)
         {
             AppLogger.Error("Windows keyboard or mouse hooks could not start", exception);
             _ = ShowMessageAsync(UiText.ShortcutsAreUnavailable, exception.Message);
+        }
+    }
+
+    private void UpdateMediaControls()
+    {
+        try
+        {
+            _mediaControls?.Update(_currentVideo, _isPlaying, _queuedVideos.Count > 0, _mediaHistory.Count > 0);
+        }
+        catch (Exception exception)
+        {
+            AppLogger.Error("Windows media controls could not be updated", exception);
+            DisposeMediaControls();
+        }
+    }
+
+    private void DisposeMediaControls()
+    {
+        var controls = _mediaControls;
+        _mediaControls = null;
+        try { controls?.Dispose(); }
+        catch (Exception exception) { AppLogger.Error("Windows media controls could not be stopped", exception); }
+    }
+
+    private void OnMediaButtonPressed(Windows.Media.SystemMediaTransportControlsButton button)
+    {
+        if (_timelineClosing || _currentVideo is null) return;
+        switch (button)
+        {
+            case Windows.Media.SystemMediaTransportControlsButton.Play when !_isPlaying:
+            case Windows.Media.SystemMediaTransportControlsButton.Pause when _isPlaying:
+                TogglePlayback();
+                break;
+            case Windows.Media.SystemMediaTransportControlsButton.Next:
+                PlayNextQueuedVideo();
+                break;
+            case Windows.Media.SystemMediaTransportControlsButton.Previous:
+                PlayPreviousMedia();
+                break;
         }
     }
 
@@ -2721,7 +3030,7 @@ public sealed partial class MainWindow : Window
         var autoHideHeader = _preferences.AutoHideHeader;
         var autoHideBottom = _preferences.AutoHideBottom;
         var showHeader = !autoHideHeader || _headerHoverActive;
-        var showBottom = _isDraggingSeek || !autoHideBottom || _bottomHoverActive || _bottomActivityActive
+        var showBottom = _endOfFileHandled || _isDraggingSeek || !autoHideBottom || _bottomHoverActive || _bottomActivityActive
             || SubtitlePickerPopup.IsOpen || AudioTrackPickerPopup.IsOpen;
 
         RootPanel.RowDefinitions[0].Height = autoHideHeader ? new GridLength(0) : new GridLength(48);
@@ -2742,7 +3051,12 @@ public sealed partial class MainWindow : Window
     private bool HandleShortcut(ShortcutGesture gesture)
     {
         var action = ShortcutBindingRules.FindAction(_preferences.Shortcuts, gesture.ToString());
-        return !string.IsNullOrEmpty(action) && ExecuteAction(action);
+        if (!string.IsNullOrEmpty(action)) return ExecuteAction(action);
+        if (gesture.Modifiers != KeyModifiers.None || gesture.Key.Length < 2) return false;
+        if (gesture.Key[..^1] is not ("D" or "NumPad")) return false;
+
+        var digit = gesture.Key[^1];
+        return digit is >= '1' and <= '9' && SeekToPercent((digit - '0') * 10);
     }
 
     private bool HandleMouseGesture(MouseGesture gesture, int screenX, int screenY)
@@ -2824,6 +3138,7 @@ public sealed partial class MainWindow : Window
 
     private bool ExecuteAction(string action)
     {
+        if (_timelineClosing) return false;
         switch (action)
         {
             case ShortcutDefaults.TogglePlayback: TogglePlayback(); break;

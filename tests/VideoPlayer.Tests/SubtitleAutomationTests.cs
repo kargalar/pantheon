@@ -51,6 +51,7 @@ public sealed class SubtitleAutomationTests
         var lookup = new OnlineSubtitleLookup(new OpenSubtitlesClient(http), new SubtitleFileCache(Path.Combine(folder.Path, "cache")));
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() => lookup.FindAsync(video, "tr", "", false, null, default));
         Assert.Contains("API key", error.Message);
+        Assert.Null(await lookup.FindAsync(video, "tr", "", false, null, default, allowMissingApiKey: true));
         Assert.Equal(0, handler.RequestCount);
     }
 
@@ -99,7 +100,7 @@ public sealed class SubtitleAutomationTests
         Assert.Equal(ValidSrt, await File.ReadAllTextAsync(result.Path));
         Assert.Equal([OnlineSubtitleStage.Searching, OnlineSubtitleStage.Downloading], stages);
         Assert.Equal(3, handler.RequestCount);
-        var cached = await lookup.FindAsync(video, "tr", "", false, null, default);
+        var cached = await lookup.FindAsync(video, "tr", "", false, null, default, allowMissingApiKey: true);
         Assert.True(cached!.FromCache);
         Assert.Equal(3, handler.RequestCount);
         await lookup.FindAsync(video, "tr", "key", true, null, default);

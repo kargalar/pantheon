@@ -4,7 +4,7 @@ A minimalist Windows video player built with .NET 10, Avalonia 12 and libmpv 0.4
 
 ## Run
 
-Use the ready-to-run x64 build in `dist\Pantheon\Pantheon.exe`, or launch from source:
+Use the ready-to-run x64 build in `dist\Panteon\Pantheon.exe`, or launch from source:
 
 ```powershell
 dotnet run --project .\src\VideoPlayer\VideoPlayer.csproj
@@ -17,7 +17,7 @@ The published x64 app is self-contained and does not need a separate .NET runtim
 Pantheon includes separate dark, red-accented icons for each supported video extension. After publishing, register Pantheon with Windows:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\dist\Pantheon\Register-PantheonFileAssociations.ps1
+powershell -ExecutionPolicy Bypass -File .\dist\Panteon\Register-PantheonFileAssociations.ps1
 ```
 
 This adds Pantheon and its format-specific icons to the Windows app list without changing your current default players. Choose Pantheon under **Settings > Apps > Default apps** for the extensions whose icons and double-click behavior you want to change.
@@ -32,6 +32,7 @@ This adds Pantheon and its format-specific icons to the Windows app list without
 - Drag `.srt`, `.ass`, `.ssa`, `.vtt`, `.sub`, or `.idx` onto the open video to attach it
 - A subtitle with the same filename as the video is loaded automatically from that video’s folder
 - **Space**: play/pause; **Left / Right**: seek 5 seconds; **numpad + / −**: adjust playback speed
+- **Up / Down**: increase/decrease volume
 - **Enter**: fullscreen; **C**: toggle subtitles; **M**: mute/unmute
 - **Comma / Period**: step one frame backward/forward; frame stepping pauses playback
 - **Z / X**: adjust subtitle delay by 0.1 seconds earlier/later; **Ctrl+Shift+Backspace**: reset it
@@ -71,7 +72,7 @@ Application errors are logged daily under `%LOCALAPPDATA%\Pantheon\Logs`. Open t
 
 ```powershell
 dotnet test .\Pantheon.slnx
-dotnet publish .\src\VideoPlayer\VideoPlayer.csproj -c Release -r win-x64 --self-contained true -o .\dist\Pantheon
+dotnet publish .\src\VideoPlayer\VideoPlayer.csproj -c Release -r win-x64 --self-contained true -o .\dist\Panteon
 ```
 
 Real speech synchronization tests require `Build-SubtitleTools.ps1`; they are explicitly skipped if the bundle is absent. The fixture contains synthesized speech on the second audio stream and silence on the first. Tests measure positive/negative offsets, framerate correction, subtitle playback, cache reuse, original-file preservation and silence rejection. Provider tests use controlled HTTP responses, so they do not consume a download quota; testing a live OpenSubtitles download additionally requires a valid API key.

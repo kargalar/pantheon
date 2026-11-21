@@ -24,6 +24,9 @@ public sealed class ShortcutBindingRulesTests
         Assert.Equal(ShortcutDefaults.SubtitleDelayReset, ShortcutBindingRules.FindAction(bindings, "Oem102"));
         Assert.Equal(ShortcutDefaults.ToggleSubtitles, ShortcutBindingRules.FindAction(bindings, "C"));
         Assert.Equal(ShortcutDefaults.ToggleMute, ShortcutBindingRules.FindAction(bindings, "M"));
+        Assert.Equal(ShortcutDefaults.VolumeUp, ShortcutBindingRules.FindAction(bindings, "Up"));
+        Assert.Equal(ShortcutDefaults.VolumeDown, ShortcutBindingRules.FindAction(bindings, "Down"));
+        Assert.Equal(ShortcutDefaults.VolumeUp, ShortcutBindingRules.FindAction(bindings, "Ctrl+Up"));
         Assert.Equal(ShortcutDefaults.PreviousFrame, ShortcutBindingRules.FindAction(bindings, "Ctrl+Left"));
         Assert.Equal(ShortcutDefaults.NextFrame, ShortcutBindingRules.FindAction(bindings, "Ctrl+Right"));
         Assert.Equal(ShortcutDefaults.PreviousChapter, ShortcutBindingRules.FindAction(bindings, "Ctrl+PageUp"));

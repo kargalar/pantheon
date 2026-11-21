@@ -23,7 +23,7 @@ public static class QueueOrderRules
         return snapshot;
     }
 
-    public static string? TakeNextAvailablePath(List<string> queue, Predicate<string> isAvailable)
+    public static string? TakeNextAvailablePath(List<string> queue, Predicate<string> isAvailable, string? expectedPath = null)
     {
         ArgumentNullException.ThrowIfNull(queue);
         ArgumentNullException.ThrowIfNull(isAvailable);
@@ -32,11 +32,13 @@ public static class QueueOrderRules
         {
             var path = queue[index];
             if (!isAvailable(path)) continue;
+            if (expectedPath is not null && !string.Equals(path, expectedPath, StringComparison.OrdinalIgnoreCase))
+                return null;
             queue.RemoveRange(0, index + 1);
             return path;
         }
 
-        queue.Clear();
+        if (expectedPath is null) queue.Clear();
         return null;
     }
 

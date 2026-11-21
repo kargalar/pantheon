@@ -9,7 +9,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $workspaceRoot = Split-Path $PSScriptRoot -Parent
-$applicationPath = Join-Path $workspaceRoot 'src\VideoPlayer\bin\Release\net10.0\publish\Pantheon.exe'
+$applicationPath = Join-Path $workspaceRoot 'src\VideoPlayer\bin\Release\net10.0-windows10.0.19041.0\publish\Pantheon.exe'
 $resolvedVideoPath = (Resolve-Path -LiteralPath $VideoPath).Path
 if (-not (Test-Path -LiteralPath $applicationPath -PathType Leaf)) {
     throw "Release app not found. Run dotnet publish first: $applicationPath"

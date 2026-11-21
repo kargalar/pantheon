@@ -8,7 +8,7 @@ public sealed class SettingsCategoryTests
     [Theory]
     [InlineData("appearance", "Appearance")]
     [InlineData("playback", "Playback")]
-    [InlineData("subtitles", "Subtitle discovery and synchronization")]
+    [InlineData("subtitles", "Subtitles")]
     [InlineData("keyboard", "Keyboard shortcuts")]
     [InlineData("mouse", "Mouse gestures")]
     [InlineData("screenshots", "Screenshots")]

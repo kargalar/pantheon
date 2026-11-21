@@ -219,8 +219,8 @@ public static class ShortcutDefaults
         [ToggleFullscreen] = "Enter",
         [ToggleSubtitles] = "C",
         [AddSubtitle] = "Ctrl+Shift+T",
-        [VolumeDown] = "Ctrl+Down",
-        [VolumeUp] = "Ctrl+Up",
+        [VolumeDown] = "Down;Ctrl+Down",
+        [VolumeUp] = "Up;Ctrl+Up",
         [SubtitleDelayEarlier] = "Z",
         [SubtitleDelayLater] = "X",
         [SubtitleDelayReset] = "<;Shift+<;Shift+,;Ctrl+Shift+Back",
@@ -436,6 +436,18 @@ public sealed class PlayerPreferencesStore(string settingsPath)
                 if (shortcuts.ContainsKey(action) && !string.IsNullOrWhiteSpace(gesture)
                     && !IsLegacyDefault(action, gesture))
                     shortcuts[action] = gesture;
+        // Preserve the old volume shortcuts when an arrow is already assigned elsewhere.
+        if (preferences.Shortcuts is not null)
+            foreach (var (action, arrow, oldGesture) in new[]
+            {
+                (ShortcutDefaults.VolumeDown, "Down", "Ctrl+Down"),
+                (ShortcutDefaults.VolumeUp, "Up", "Ctrl+Up")
+            })
+                if ((!preferences.Shortcuts.TryGetValue(action, out var gesture)
+                    || string.IsNullOrWhiteSpace(gesture)
+                    || gesture.Equals(oldGesture, StringComparison.OrdinalIgnoreCase))
+                    && ShortcutBindingRules.IsAssignedToAnotherAction(shortcuts, action, arrow))
+                    shortcuts[action] = oldGesture;
         return preferences with
         {
             SubtitleFontSize = Math.Clamp(
@@ -500,6 +512,8 @@ public sealed class PlayerPreferencesStore(string settingsPath)
         ShortcutDefaults.SubtitleDelayEarlier => gesture.Equals("Ctrl+Shift+Left", StringComparison.OrdinalIgnoreCase),
         ShortcutDefaults.SubtitleDelayLater => gesture.Equals("Ctrl+Shift+Right", StringComparison.OrdinalIgnoreCase),
         ShortcutDefaults.SubtitleDelayReset => gesture.Equals("Ctrl+Shift+Back", StringComparison.OrdinalIgnoreCase),
+        ShortcutDefaults.VolumeDown => gesture.Equals("Ctrl+Down", StringComparison.OrdinalIgnoreCase),
+        ShortcutDefaults.VolumeUp => gesture.Equals("Ctrl+Up", StringComparison.OrdinalIgnoreCase),
         _ => false
     };
 
