@@ -8,6 +8,33 @@ namespace VideoPlayer.Tests;
 public sealed class PlaybackProgressStoreTests
 {
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void StorePersistsSecondarySubtitleSelection(bool external)
+    {
+        var directory = Directory.CreateTempSubdirectory("pantheon-secondary-subtitle-");
+        try
+        {
+            var storePath = Path.Combine(directory.FullName, "playback.json");
+            var video = Path.Combine(directory.FullName, "video.mkv");
+            var subtitle = Path.Combine(directory.FullName, "translation.srt");
+            var store = new PlaybackProgressStore(storePath);
+            var initial = new PlaybackProgress(120, SubtitleTrackId: 1);
+            store.Save(video, initial);
+
+            var dual = external
+                ? initial with { SecondarySubtitlePath = subtitle }
+                : initial with { SecondarySubtitleTrackId = 2 };
+            store.Save(video, dual);
+            Assert.Equal(dual, new PlaybackProgressStore(storePath).Get(video));
+
+            store.Save(video, initial);
+            Assert.Equal(initial, new PlaybackProgressStore(storePath).Get(video));
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Theory]
     [InlineData(100, 100.99, 0, 0, false)]
     [InlineData(100, 101, 0, 0, true)]
     [InlineData(100, 100, 0, 0.01, true)]

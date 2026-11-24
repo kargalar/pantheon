@@ -21,6 +21,7 @@ public sealed class ShortcutGestureTests
     [InlineData("Oem102", "<")]
     [InlineData("<", "<")]
     [InlineData(">", "<")]
+    [InlineData("rightctrl", "RightCtrl")]
     public void TryParse_NormalizesValidGestures(string input, string expected)
     {
         Assert.True(ShortcutGesture.TryParse(input, out var gesture));
@@ -90,6 +91,61 @@ public sealed class ShortcutGestureTests
 
         Assert.Equal(expectedAction,
             ShortcutBindingRules.FindAction(ShortcutDefaults.Create(), gesture.ToString()));
+    }
+
+    [Fact]
+    public void RightCtrlCanBeBoundWithoutTriggeringForLeftCtrl()
+    {
+        Assert.True(ShortcutGesture.TryFromAvalonia(Key.RightCtrl, KeyModifiers.Control, out var rightCtrl));
+        Assert.Equal("RightCtrl", rightCtrl.ToString());
+        Assert.True(ShortcutGesture.TryFromVirtualKey(0xA3, KeyModifiers.Control, out var virtualRightCtrl));
+        Assert.Equal(rightCtrl, virtualRightCtrl);
+        Assert.False(ShortcutGesture.TryFromAvalonia(Key.LeftCtrl, KeyModifiers.Control, out _));
+
+        var shortcuts = ShortcutDefaults.Create();
+        shortcuts[ShortcutDefaults.CaptureFrame] = ShortcutBindingRules.Format(
+            ShortcutBindingRules.Parse(shortcuts[ShortcutDefaults.CaptureFrame]).Append("rightctrl"));
+        Assert.Equal(ShortcutDefaults.CaptureFrame, ShortcutBindingRules.FindAction(shortcuts, rightCtrl.ToString()));
+        Assert.Equal(ShortcutDefaults.CaptureFrame, ShortcutBindingRules.FindAction(shortcuts, "S"));
+        Assert.Equal(ShortcutDefaults.CaptureFrame, ShortcutBindingRules.FindAction(shortcuts, "\""));
+    }
+
+    [Fact]
+    public void RightCtrlTapRequiresAnUninterruptedPressAndRelease()
+    {
+        var tap = new RightCtrlTap();
+        Assert.False(tap.OnKeyUp(Key.RightCtrl));
+
+        tap.OnKeyDown(Key.RightCtrl, KeyModifiers.Control);
+        tap.OnKeyDown(Key.RightCtrl, KeyModifiers.Control);
+        Assert.True(tap.OnKeyUp(Key.RightCtrl));
+        Assert.False(tap.OnKeyUp(Key.RightCtrl));
+
+        tap.OnKeyDown(Key.RightCtrl, KeyModifiers.Control);
+        tap.OnKeyDown(Key.Left, KeyModifiers.Control);
+        tap.OnKeyDown(Key.RightCtrl, KeyModifiers.Control);
+        Assert.False(tap.OnKeyUp(Key.RightCtrl));
+
+        tap.OnKeyDown(Key.RightCtrl, KeyModifiers.Control);
+        tap.Cancel();
+        Assert.False(tap.OnKeyUp(Key.RightCtrl));
+
+        tap.OnKeyDown(Key.RightCtrl, KeyModifiers.Control);
+        tap.Reset();
+        Assert.False(tap.OnKeyUp(Key.RightCtrl));
+    }
+
+    [Fact]
+    public void RightCtrlTapDoesNotFireWhenAnotherModifierIsAlreadyDown()
+    {
+        var tap = new RightCtrlTap();
+        tap.OnKeyDown(Key.LeftCtrl, KeyModifiers.Control);
+        tap.OnKeyDown(Key.RightCtrl, KeyModifiers.Control);
+        Assert.False(tap.OnKeyUp(Key.LeftCtrl));
+        Assert.False(tap.OnKeyUp(Key.RightCtrl));
+
+        tap.OnKeyDown(Key.RightCtrl, KeyModifiers.Control | KeyModifiers.Shift);
+        Assert.False(tap.OnKeyUp(Key.RightCtrl));
     }
 
     [Theory]

@@ -5,6 +5,8 @@ namespace VideoPlayer;
 
 internal readonly record struct ShortcutGesture(string Key, KeyModifiers Modifiers)
 {
+    public const string RightCtrl = "RightCtrl";
+    private const int RightCtrlVirtualKey = 0xA3;
     private const KeyModifiers AllModifiers = KeyModifiers.Control | KeyModifiers.Alt | KeyModifiers.Shift | KeyModifiers.Meta;
 
     public static bool TryParse(string value, out ShortcutGesture gesture)
@@ -40,8 +42,7 @@ internal readonly record struct ShortcutGesture(string Key, KeyModifiers Modifie
     {
         gesture = default;
         if ((modifiers & ~AllModifiers) != 0 || !TryGetVirtualKey(key, out var virtualKey)) return false;
-        gesture = new ShortcutGesture(VirtualKeyName(virtualKey)!, modifiers & AllModifiers);
-        return true;
+        return TryFromVirtualKey(virtualKey, modifiers, out gesture);
     }
 
     public static bool TryFromVirtualKey(int virtualKey, KeyModifiers modifiers, out ShortcutGesture gesture)
@@ -49,6 +50,7 @@ internal readonly record struct ShortcutGesture(string Key, KeyModifiers Modifie
         gesture = default;
         var name = VirtualKeyName(virtualKey);
         if (name is null) return false;
+        if (virtualKey == RightCtrlVirtualKey) modifiers &= ~KeyModifiers.Control;
         gesture = new ShortcutGesture(name, modifiers & AllModifiers);
         return true;
     }
@@ -105,6 +107,7 @@ internal readonly record struct ShortcutGesture(string Key, KeyModifiers Modifie
             "end" => "End",
             "pageup" => "PageUp",
             "pagedown" => "PageDown",
+            "rightctrl" => RightCtrl,
             "capslock" => "CapsLock",
             "pause" => "Pause",
             "printscreen" => "PrintScreen",
@@ -149,6 +152,7 @@ internal readonly record struct ShortcutGesture(string Key, KeyModifiers Modifie
             (int)AvaloniaKey.End => 0x23,
             (int)AvaloniaKey.PageUp => 0x21,
             (int)AvaloniaKey.PageDown => 0x22,
+            (int)AvaloniaKey.RightCtrl => RightCtrlVirtualKey,
             (int)AvaloniaKey.Add => 0x6B,
             (int)AvaloniaKey.Subtract => 0x6D,
             (int)AvaloniaKey.Multiply => 0x6A,
@@ -202,6 +206,7 @@ internal readonly record struct ShortcutGesture(string Key, KeyModifiers Modifie
         0x23 => "End",
         0x21 => "PageUp",
         0x22 => "PageDown",
+        RightCtrlVirtualKey => RightCtrl,
         0x6B => "Add",
         0x6D => "Subtract",
         0x6A => "Multiply",

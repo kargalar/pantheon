@@ -30,13 +30,33 @@ public sealed partial class MainWindow
     private CancellationTokenSource? _hoverCancellation;
     private WordTranslation? _hoverTranslation;
     private CancellationTokenSource? _sentenceCancellation;
-    private string _overlayText = "";
+    private SubtitleOverlay[] _subtitleOverlays = [];
+    private SubtitleOverlay? _sentenceSubtitle;
     private bool _hoverPaused;
     private bool _appliedInteractive;
+    private bool _appliedHideTurkish;
+    private TurkishSubtitleTrack _appliedTurkishTrack;
     private int _vocabularyFlushTicks;
 
-    private sealed class WordChip(Border border, OutlinedText text, string key, string display)
+    private sealed record SubtitlePresentation(int Id, bool Concealed, bool Bitmap, bool Interactive)
     {
+        public bool UsesTextOverlay => !Bitmap && (Concealed || Interactive);
+    }
+
+    private sealed class SubtitleOverlay(Border host, bool secondary)
+    {
+        public Border Host { get; } = host;
+        public bool Secondary { get; } = secondary;
+        public string Text { get; set; } = "";
+        public SubtitlePresentation? Presentation { get; set; }
+        public StackPanel? Content { get; set; }
+        public Border? Mask { get; set; }
+        public bool Revealed { get; set; }
+    }
+
+    private sealed class WordChip(SubtitleOverlay subtitle, Border border, OutlinedText text, string key, string display)
+    {
+        public SubtitleOverlay Subtitle { get; } = subtitle;
         public Border Border { get; } = border;
         public OutlinedText Text { get; } = text;
         public string Key { get; } = key;
@@ -48,6 +68,15 @@ public sealed partial class MainWindow
         _translationHttpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(8) };
         _translationHttpClient.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64)");
         _wordTranslator = new WordTranslator(_translationHttpClient);
+        _subtitleOverlays = [new(InteractiveSubtitleHost, secondary: false), new(SecondarySubtitleHost, secondary: true)];
+        foreach (var subtitle in _subtitleOverlays)
+        {
+            subtitle.Host.PointerEntered += (_, e) =>
+            {
+                if (e.Pointer.Type == PointerType.Mouse) SetSubtitleRevealed(subtitle, true);
+            };
+            subtitle.Host.PointerExited += (_, _) => SetSubtitleRevealed(subtitle, false);
+        }
 
         _subtitleWordTimer.Tick += (_, _) => PollSubtitleText();
         _wordHoverLeaveTimer.Tick += (_, _) => EndWordHover();
@@ -64,10 +93,7 @@ public sealed partial class MainWindow
             _vocabulary.UpdateSettings(_vocabulary.Settings with { Enabled = enabled });
             if (enabled) ShowStatusNotification("Etkileşimli altyazı açık: bir kelimenin üzerine gel, tıklayıp listeye ekle");
         };
-        VideoFrame.SizeChanged += (_, _) =>
-        {
-            if (_overlayText.Length > 0) RenderSubtitleOverlay();
-        };
+        VideoFrame.SizeChanged += (_, _) => RenderSubtitleOverlays();
         _vocabulary.Changed += (_, _) => OnVocabularyChanged();
 
         Closed += (_, _) =>
@@ -80,13 +106,22 @@ public sealed partial class MainWindow
             _vocabulary.FlushIfDirty();
             _translationHttpClient?.Dispose();
         };
-        ApplyInteractiveSubtitleState();
         OnVocabularyChanged();
     }
 
     private void OnVocabularyChanged()
     {
-        if (_appliedInteractive != _vocabulary.Settings.Enabled) ApplyInteractiveSubtitleState();
+        var settings = _vocabulary.Settings;
+        if (_appliedInteractive != settings.Enabled || _appliedHideTurkish != settings.HideTurkishSubtitles
+            || _appliedTurkishTrack != settings.TurkishSubtitleTrack)
+        {
+            _appliedInteractive = settings.Enabled;
+            _appliedHideTurkish = settings.HideTurkishSubtitles;
+            _appliedTurkishTrack = settings.TurkishSubtitleTrack;
+            UpdateSubtitlePresentation();
+            if (_appliedInteractive || _appliedHideTurkish) _subtitleWordTimer.Start();
+            else _subtitleWordTimer.Stop();
+        }
         if (InteractiveSubtitlesCheckBox.IsChecked != _vocabulary.Settings.Enabled)
             InteractiveSubtitlesCheckBox.IsChecked = _vocabulary.Settings.Enabled;
         OpenVocabularyButton.Content = $"Bilinmeyen Kelimeler Listesi ({_vocabulary.Count})";
@@ -94,40 +129,79 @@ public sealed partial class MainWindow
         RefreshWordChips();
     }
 
-    private void ApplyInteractiveSubtitleState()
+    private void UpdateSubtitlePresentation()
     {
-        _appliedInteractive = _vocabulary.Settings.Enabled;
-        ApplySubtitleAppearancePreferences();
-        if (_appliedInteractive)
+        foreach (var subtitle in _subtitleOverlays)
         {
-            _subtitleWordTimer.Start();
-            return;
+            var presentation = GetSubtitlePresentation(subtitle.Secondary);
+            if (subtitle.Presentation == presentation) continue;
+            subtitle.Presentation = presentation;
+            subtitle.Revealed = false;
+            SetOverlayText(subtitle, "", force: true);
         }
-        _subtitleWordTimer.Stop();
-        ClearSubtitleOverlay();
+        ApplySubtitleVisibility();
     }
 
-    /// <summary>Makes mpv's own text subtitle drawing invisible while the interactive overlay replaces it.</summary>
-    private void ApplyNativeSubtitleOverride()
+    private SubtitlePresentation? GetSubtitlePresentation(bool secondary)
     {
-        var hide = _vocabulary.Settings.Enabled;
+        if (!_subtitleMediaReady || !_preferences.SubtitlesVisible || !(_appliedInteractive || _appliedHideTurkish)
+            || ReadCurrentSubtitleTrackId(secondary) is not { } id) return null;
+
+        var codec = ReadCurrentSubtitleProperty(secondary, "codec", "");
+        var bitmap = codec is "hdmv_pgs_subtitle" or "dvd_subtitle" or "dvb_subtitle" or "xsub";
+        var concealed = _appliedHideTurkish && (_appliedTurkishTrack switch
+        {
+            TurkishSubtitleTrack.Primary => !secondary,
+            TurkishSubtitleTrack.Secondary => secondary,
+            _ => IsCurrentSubtitleTurkish(secondary)
+        });
+        return new SubtitlePresentation(id, concealed, bitmap, _appliedInteractive);
+    }
+
+    private bool IsCurrentSubtitleTurkish(bool secondary)
+    {
+        var language = ReadCurrentSubtitleProperty(secondary, "lang", "");
+        var title = ReadCurrentSubtitleProperty(secondary, "title", "");
+        var path = ReadCurrentSubtitleProperty(secondary, "external-filename", "");
+        if (TurkishSubtitleRules.IsTurkish(language, title, path)) return true;
+        if (string.IsNullOrEmpty(path) || _currentVideo is not { } video) return false;
+
         try
         {
-            Player.SetPropertyString("sub-border-color", hide ? "#00000000" : "#FF000000");
-            Player.SetPropertyString("sub-shadow-color", hide ? "#00000000" : "#A0000000");
-            if (hide)
+            var source = _subtitleCache.FindSynchronizationSource(path) ?? path;
+            return TurkishSubtitleRules.IsTurkish(language, title, source)
+                || PathsEqual(source, _subtitleCache.DownloadPath(video, "tr"));
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return false;
+        }
+    }
+
+    private void ApplySubtitleVisibility()
+    {
+        var visible = _preferences.SubtitlesVisible;
+        try
+        {
+            if (_subtitleOverlays.Length == 0)
             {
-                Player.SetPropertyString("sub-color", "#00FFFFFF");
-                Player.SetPropertyString("sub-back-color", "#00000000");
-                Player.SetProperty("sub-outline-size", 0.0);
-                Player.SetProperty("sub-shadow-offset", 0.0);
+                Player.SetProperty("sub-visibility", visible);
+                Player.SetProperty("secondary-sub-visibility", visible);
+                return;
+            }
+
+            foreach (var subtitle in _subtitleOverlays)
+            {
+                var presentation = subtitle.Presentation;
+                var nativeVisible = visible && (_subtitleMediaReady || !(_appliedInteractive || _appliedHideTurkish))
+                    && (presentation is null || (!presentation.UsesTextOverlay && (!presentation.Concealed || subtitle.Revealed)));
+                Player.SetProperty(subtitle.Secondary ? "secondary-sub-visibility" : "sub-visibility", nativeVisible);
             }
         }
         catch (MpvException exception)
         {
-            AppLogger.Error("Native subtitle drawing could not be switched", exception);
+            AppLogger.Error("Subtitle visibility could not be changed", exception);
         }
-        if (_overlayText.Length > 0) RenderSubtitleOverlay();
     }
 
     private void PollSubtitleText()
@@ -138,42 +212,58 @@ public sealed partial class MainWindow
             _vocabulary.FlushIfDirty();
         }
 
-        var text = "";
-        if (!_timelineClosing && _currentVideo is not null && _preferences.SubtitlesVisible)
+        if (_timelineClosing) return;
+        foreach (var subtitle in _subtitleOverlays)
         {
-            try { text = Player.GetProperty<string>("sub-text") ?? ""; }
-            catch (Exception exception) when (exception is MpvException or InvalidOperationException) { }
+            if (subtitle.Presentation?.UsesTextOverlay != true) continue;
+            var text = "";
+            try { text = Player.GetProperty<string>(subtitle.Secondary ? "secondary-sub-text" : "sub-text") ?? ""; }
+            catch (MpvException) { }
+            SetOverlayText(subtitle, text.Trim());
         }
-        text = text.Trim();
-        if (text == _overlayText) return;
+    }
 
-        EndWordHover();
-        CloseSentenceCard();
-        _overlayText = text;
-        RenderSubtitleOverlay();
-        foreach (var key in _wordChips.Select(chip => chip.Key).Distinct())
+    private void SetOverlayText(SubtitleOverlay subtitle, string text, bool force = false)
+    {
+        if (subtitle.Text == text && !force) return;
+        if (_sentenceSubtitle == subtitle) CloseSentenceCard();
+        subtitle.Text = text;
+        RenderSubtitleOverlay(subtitle);
+        foreach (var key in _wordChips.Where(chip => chip.Subtitle == subtitle).Select(chip => chip.Key).Distinct())
             _vocabulary.RecordSeen(key);
     }
 
-    private void ClearSubtitleOverlay()
+    private void ResetSubtitleOverlays()
     {
-        EndWordHover();
+        EndWordHover(resume: false);
         CloseSentenceCard();
-        _overlayText = "";
-        _wordChips.Clear();
-        InteractiveSubtitleHost.Child = null;
-        InteractiveSubtitleHost.IsVisible = false;
+        foreach (var subtitle in _subtitleOverlays)
+        {
+            subtitle.Presentation = null;
+            subtitle.Revealed = false;
+            SetOverlayText(subtitle, "", force: true);
+        }
     }
 
-    private void RenderSubtitleOverlay()
+    private void RenderSubtitleOverlays()
     {
-        EndWordHover();
-        _wordChips.Clear();
-        var lines = SubtitleWordTokenizer.Tokenize(_overlayText);
-        if (!_vocabulary.Settings.Enabled || lines.Count == 0)
+        foreach (var subtitle in _subtitleOverlays) RenderSubtitleOverlay(subtitle);
+    }
+
+    private void RenderSubtitleOverlay(SubtitleOverlay subtitle)
+    {
+        if (_hoverChip?.Subtitle == subtitle) EndWordHover();
+        _wordChips.RemoveAll(chip => chip.Subtitle == subtitle);
+        var host = subtitle.Host;
+        var presentation = subtitle.Presentation;
+        var lines = SubtitleWordTokenizer.Tokenize(subtitle.Text);
+        subtitle.Content = null;
+        subtitle.Mask = null;
+        if (presentation is null || (lines.Count == 0 && !(presentation is { Bitmap: true, Concealed: true })))
         {
-            InteractiveSubtitleHost.Child = null;
-            InteractiveSubtitleHost.IsVisible = false;
+            host.Child = null;
+            host.IsVisible = false;
+            subtitle.Revealed = false;
             return;
         }
 
@@ -206,8 +296,14 @@ public sealed partial class MainWindow
 
         OutlinedText CreateText(string value, IBrush brush) => new()
         {
-            Text = value, Typeface = typeface, FontSize = fontSize, OutlineWidth = outline, ShadowOffset = shadow,
-            Foreground = brush, IsHitTestVisible = false, Margin = new Thickness(-Math.Ceiling(outline + shadow), 0)
+            Text = value,
+            Typeface = typeface,
+            FontSize = fontSize,
+            OutlineWidth = outline,
+            ShadowOffset = shadow,
+            Foreground = brush,
+            IsHitTestVisible = false,
+            Margin = new Thickness(-Math.Ceiling(outline + shadow), 0)
         };
 
         var stack = new StackPanel { HorizontalAlignment = alignment };
@@ -223,11 +319,16 @@ public sealed partial class MainWindow
                     var text = CreateText(word, normalBrush);
                     var border = new Border
                     {
-                        Background = Brushes.Transparent, CornerRadius = new CornerRadius(6), Child = text
+                        Background = Brushes.Transparent,
+                        CornerRadius = new CornerRadius(6),
+                        Child = text
                     };
-                    var chip = new WordChip(border, text, token.Key!, word);
-                    _wordChips.Add(chip);
-                    ApplyChipVisual(chip, hovered: false, normalBrush);
+                    if (presentation.Interactive)
+                    {
+                        var chip = new WordChip(subtitle, border, text, token.Key!, word);
+                        _wordChips.Add(chip);
+                        ApplyChipVisual(chip, hovered: false, normalBrush);
+                    }
                     group.Children.Add(border);
                 }
                 group.Children.Add(CreateText(token.Suffix + " ", normalBrush));
@@ -236,30 +337,69 @@ public sealed partial class MainWindow
             stack.Children.Add(wrap);
         }
 
-        var host = InteractiveSubtitleHost;
         host.Tag = normalBrush;
-        host.Child = stack;
+        subtitle.Content = stack;
+        if (presentation.Concealed)
+        {
+            subtitle.Mask = new Border
+            {
+                Background = Brush.Parse("#D9202020"),
+                CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(10, 3),
+                Child = new TextBlock
+                {
+                    Text = "Türkçe altyazı",
+                    FontSize = Math.Clamp(fontSize * 0.6, 12, 20),
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center
+                }
+            };
+            host.Child = new Grid { Children = { stack, subtitle.Mask } };
+        }
+        else host.Child = stack;
         host.HorizontalAlignment = alignment;
         host.MaxWidth = frameWidth * 0.92;
         var bottom = (100 - _preferences.SubtitlePosition) / 100.0 * frameHeight + _preferences.SubtitleMargin * scale;
-        host.Margin = new Thickness(12, 0, 12, Math.Min(bottom, frameHeight * 0.85));
-        host.Background = _preferences.SubtitleBackgroundEnabled
+        host.Margin = subtitle.Secondary
+            ? new Thickness(12, Math.Max(14, _preferences.SubtitleMargin * scale), 12, 0)
+            : new Thickness(12, 0, 12, Math.Min(bottom, frameHeight * 0.85));
+        host.Background = _preferences.SubtitleBackgroundEnabled && !presentation.Bitmap
             ? new SolidColorBrush(Color.FromArgb((byte)Math.Round(_preferences.SubtitleBackgroundOpacity * 255.0 / 100), 0, 0, 0))
-            : null;
-        host.Effect = null;
+            : Brushes.Transparent;
         host.IsVisible = true;
+        UpdateSubtitleMask(subtitle);
     }
 
-    private bool HitTestSubtitle(Point rootPoint)
+    private void SetSubtitleRevealed(SubtitleOverlay subtitle, bool revealed)
     {
-        if (InteractiveSubtitleHost.TranslatePoint(new Point(0, 0), RootPanel) is not { } origin) return false;
-        return new Rect(origin, InteractiveSubtitleHost.Bounds.Size).Contains(rootPoint);
+        if (subtitle.Presentation?.Concealed != true || subtitle.Revealed == revealed || !subtitle.Host.IsVisible) return;
+        subtitle.Revealed = revealed;
+        UpdateSubtitleMask(subtitle);
+        if (subtitle.Presentation.Bitmap) ApplySubtitleVisibility();
+        if (revealed) return;
+        if (_hoverChip?.Subtitle == subtitle) EndWordHover();
+        if (_sentenceSubtitle == subtitle) CloseSentenceCard();
     }
+
+    private static void UpdateSubtitleMask(SubtitleOverlay subtitle)
+    {
+        if (subtitle.Mask is not { } mask || subtitle.Content is not { } content) return;
+        mask.Opacity = subtitle.Revealed ? 0 : 1;
+        mask.IsHitTestVisible = false;
+        content.Opacity = subtitle.Revealed ? 1 : 0;
+        content.IsHitTestVisible = subtitle.Revealed;
+    }
+
+    private SubtitleOverlay? HitTestSubtitle(Point rootPoint) => _subtitleOverlays.FirstOrDefault(subtitle =>
+        subtitle.Host.IsVisible && (subtitle.Presentation?.Concealed != true || subtitle.Revealed)
+        && subtitle.Host.TranslatePoint(new Point(0, 0), RootPanel) is { } origin
+        && new Rect(origin, subtitle.Host.Bounds.Size).Contains(rootPoint));
 
     private WordChip? HitTestWordChip(Point rootPoint)
     {
         foreach (var chip in _wordChips)
         {
+            if (chip.Subtitle.Presentation?.Concealed == true && !chip.Subtitle.Revealed) continue;
             if (chip.Border.TranslatePoint(new Point(0, 0), RootPanel) is not { } origin) continue;
             var rect = new Rect(origin, chip.Border.Bounds.Size).Inflate(new Thickness(2, 3));
             if (rect.Contains(rootPoint)) return chip;
@@ -269,7 +409,7 @@ public sealed partial class MainWindow
 
     private void UpdateWordHoverFromPointer(PointerEventArgs e)
     {
-        if (!_vocabulary.Settings.Enabled || !InteractiveSubtitleHost.IsVisible || SentenceCard.IsVisible) return;
+        if (!_vocabulary.Settings.Enabled || SentenceCard.IsVisible) return;
         var chip = HitTestWordChip(e.GetPosition(RootPanel));
         if (chip is not null)
         {
@@ -284,7 +424,7 @@ public sealed partial class MainWindow
 
     private bool TryClickWord(PointerPressedEventArgs e)
     {
-        if (!_vocabulary.Settings.Enabled || !InteractiveSubtitleHost.IsVisible) return false;
+        if (!_vocabulary.Settings.Enabled) return false;
         if (!e.GetCurrentPoint(RootPanel).Properties.IsLeftButtonPressed) return false;
         var chip = HitTestWordChip(e.GetPosition(RootPanel));
         if (chip is null) return false;
@@ -295,7 +435,7 @@ public sealed partial class MainWindow
 
     private void ApplyChipVisual(WordChip chip, bool hovered, IBrush? normalBrush = null)
     {
-        normalBrush ??= InteractiveSubtitleHost.Tag as IBrush ?? Brushes.White;
+        normalBrush ??= chip.Subtitle.Host.Tag as IBrush ?? Brushes.White;
         var listed = _vocabulary.Contains(chip.Key);
         chip.Text.Foreground = listed ? UnknownWordBrush : normalBrush;
         chip.Border.Background = hovered ? (listed ? UnknownWordHoverBrush : KnownWordHoverBrush) : Brushes.Transparent;
@@ -324,7 +464,7 @@ public sealed partial class MainWindow
         _ = LoadWordCardAsync(chip, _hoverCancellation.Token);
     }
 
-    private void EndWordHover()
+    private void EndWordHover(bool resume = true)
     {
         _wordHoverLeaveTimer.Stop();
         _hoverCancellation?.Cancel();
@@ -335,7 +475,7 @@ public sealed partial class MainWindow
         WordCard.IsVisible = false;
         if (!_hoverPaused) return;
         _hoverPaused = false;
-        if (_currentVideo is not null && !_isPlaying && !_timelineClosing) SetPlayback(play: true);
+        if (resume && _currentVideo is not null && !_isPlaying && !_timelineClosing) SetPlayback(play: true);
     }
 
     private void SetPlayback(bool play)
@@ -387,15 +527,20 @@ public sealed partial class MainWindow
         _sentenceCancellation?.Cancel();
         _sentenceCancellation?.Dispose();
         _sentenceCancellation = null;
+        _sentenceSubtitle = null;
         SentenceCard.IsVisible = false;
     }
 
-    private void ShowSentenceCard(Point rootPoint)
+    private static string GetSubtitleSentence(SubtitleOverlay subtitle) =>
+        string.Join(' ', subtitle.Text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+
+    private bool TryShowSentenceCard(Point rootPoint)
     {
+        if (!_vocabulary.Settings.Enabled || HitTestSubtitle(rootPoint) is not { Text.Length: > 0 } subtitle) return false;
         CloseSentenceCard();
-        var sentence = string.Join(' ', _overlayText.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
-        if (sentence.Length == 0) return;
+        var sentence = GetSubtitleSentence(subtitle);
         EndWordHover();
+        _sentenceSubtitle = subtitle;
         SentenceCardText.Text = sentence;
         SentenceCardTranslation.IsVisible = true;
         SentenceCardTranslation.Text = "Çevriliyor…";
@@ -404,6 +549,7 @@ public sealed partial class MainWindow
         PositionSentenceCard(point);
         _sentenceCancellation = new CancellationTokenSource();
         _ = TranslateSentenceCardAsync(sentence, point, _sentenceCancellation.Token);
+        return true;
     }
 
     private void PositionSentenceCard(Point point)
@@ -487,7 +633,7 @@ public sealed partial class MainWindow
                 Display = chip.Display,
                 Translation = _hoverTranslation?.Text ?? "",
                 Alternatives = [.. _hoverTranslation?.Alternatives ?? []],
-                Context = string.Join(' ', _overlayText.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)),
+                Context = GetSubtitleSentence(chip.Subtitle),
                 Source = _currentVideo is { } video ? Path.GetFileNameWithoutExtension(video) : "",
                 AddedAt = DateTime.Now
             });

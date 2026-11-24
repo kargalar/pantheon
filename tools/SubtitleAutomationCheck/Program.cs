@@ -52,6 +52,7 @@ internal static partial class Program
                 var repository = new FixtureRepository(File.ReadAllText(Path.Combine(fixtures, "speech-reference.srt")));
                 lifetime.Startup += async (_, _) =>
                 {
+                    var exitCode = 0;
                     try
                     {
                         var initialWindow = lifetime.MainWindow;
@@ -62,19 +63,120 @@ internal static partial class Program
                         initialWindow?.Close();
                         await Task.Yield();
                         VerifyPopupPointerRouting(window);
+                        await VerifyDualSubtitlesAsync(window, fixtures, output, preferences);
                         await VerifyAsync(window, fixtures, output, profile, preferences, repository);
                         if (args.Length == 4)
                             await VerifyExternalSubtitleAsync(window, args[2], args[3], profile, preferences);
                         Console.WriteLine("PASS: online repository search/download, local and embedded subtitle precedence, real speech sync, playback, cache, manual adjustment, media/audio switching and cancellation (controlled HTTP repository).");
-                        lifetime.Shutdown();
                     }
                     catch (Exception exception)
                     {
                         Console.Error.WriteLine(exception);
-                        lifetime.Shutdown(1);
+                        exitCode = 1;
                     }
+                    if (lifetime.MainWindow is { } playerWindow)
+                    {
+                        var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                        playerWindow.Closed += (_, _) => closed.TrySetResult();
+                        playerWindow.Close();
+                        await closed.Task;
+                    }
+                    lifetime.Shutdown(exitCode);
                 };
             }).StartWithClassicDesktopLifetime(args);
+    }
+
+    private static async Task VerifyDualSubtitlesAsync(MainWindow window, string fixtures, string output, PlayerPreferences preferences)
+    {
+        var directory = Directory.CreateDirectory(Path.Combine(output, $"dual-{Guid.NewGuid():N}")).FullName;
+        var video = Path.Combine(directory, "Dual.mkv");
+        var other = Path.Combine(directory, "Other.mkv");
+        var english = Path.Combine(directory, "English.srt");
+        var turkish = Path.Combine(directory, "Study.tr.srt");
+        File.Copy(Path.Combine(fixtures, "speech.mkv"), video);
+        File.Copy(Path.Combine(fixtures, "multitrack.mkv"), other);
+        await File.WriteAllTextAsync(english, "1\n00:00:00,000 --> 00:00:55,000\nHello\n");
+        await File.WriteAllTextAsync(turkish, "1\n00:00:00,000 --> 00:00:55,000\nMerhaba\n");
+
+        var surface = window.FindControl<ToneMappedVideoView>("VideoSurface")!;
+        var player = surface.MpvContext;
+        var primary = window.FindControl<Border>("InteractiveSubtitleHost")!;
+        var secondary = window.FindControl<Border>("SecondarySubtitleHost")!;
+        var primaryList = window.FindControl<ListBox>("SubtitleTrackList")!;
+        var secondaryList = window.FindControl<ListBox>("SecondarySubtitleTrackList")!;
+        var vocabulary = (VocabularyStore)typeof(MainWindow).GetField("_vocabulary", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window)!;
+        var settings = vocabulary.Settings;
+        Invoke(window, "SavePreferences", preferences with { AutoFindSubtitles = false, AutoSynchronizeSubtitles = false });
+        Open(window, video);
+        await WaitUntilAsync(() => (bool)typeof(MainWindow).GetField("_hasAppliedTrackPreferences", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window)!);
+        Invoke(window, "AddSubtitle", english, true, false);
+        Invoke(window, "AddSecondarySubtitle", turkish, false);
+        await WaitUntilAsync(() => player.GetProperty<string>("sub-text") == "Hello"
+            && player.GetProperty<string>("secondary-sub-text") == "Merhaba");
+        player.SetProperty("pause", true);
+        await WaitUntilAsync(() => secondaryList.SelectedIndex == 1);
+        Require(player.GetProperty<bool>("sub-visibility") && player.GetProperty<bool>("secondary-sub-visibility"),
+            "Both native subtitle tracks must be visible by default.");
+        var withSubtitles = Path.Combine(directory, "dual-visible.png");
+        var withoutSubtitles = Path.Combine(directory, "dual-hidden.png");
+        await surface.CaptureFrameAsync(withSubtitles, includeSubtitles: true);
+        await surface.CaptureFrameAsync(withoutSubtitles);
+        Require(!File.ReadAllBytes(withSubtitles).SequenceEqual(File.ReadAllBytes(withoutSubtitles)),
+            "The normal screenshot must exclude native subtitles.");
+        Require(player.GetProperty<bool>("sub-visibility") && player.GetProperty<bool>("secondary-sub-visibility"),
+            "Capturing a screenshot must restore both native subtitle tracks.");
+
+        Invoke(window, "ToggleSubtitles");
+        Require(!player.GetProperty<bool>("sub-visibility") && !player.GetProperty<bool>("secondary-sub-visibility"),
+            "The CC visibility toggle must hide both tracks.");
+        Invoke(window, "ToggleSubtitles");
+
+        vocabulary.UpdateSettings(settings with { HideTurkishSubtitles = true });
+        await WaitUntilAsync(() => secondary.IsVisible);
+        Require(player.GetProperty<bool>("sub-visibility") && !player.GetProperty<bool>("secondary-sub-visibility"),
+            "The Turkish track must be masked while the English subtitle remains visible.");
+        VerifyReveal(secondary);
+
+        vocabulary.UpdateSettings(settings with { Enabled = true, HideTurkishSubtitles = true });
+        await WaitUntilAsync(() => primary.IsVisible && secondary.IsVisible);
+        Require(!player.GetProperty<bool>("sub-visibility") && !player.GetProperty<bool>("secondary-sub-visibility"),
+            "Interactive overlays must replace the two native text tracks.");
+
+        Open(window, other);
+        await WaitUntilAsync(() => player.GetProperty<string>("path") == other && secondaryList.SelectedIndex == 0
+            && primaryList.Items.Count == 3);
+        primaryList.SelectedIndex = 1;
+        await WaitUntilAsync(() => secondaryList.Items.Count == 2);
+        secondaryList.SelectedIndex = 1;
+        Require(player.GetProperty<int>("current-tracks/sub/id") != player.GetProperty<int>("current-tracks/sub2/id"),
+            "The CC menu must allow two distinct embedded tracks to be selected.");
+        Open(window, video);
+        await WaitUntilAsync(() => player.GetProperty<string>("sub-text") == "Hello"
+            && player.GetProperty<string>("secondary-sub-text") == "Merhaba" && secondaryList.SelectedIndex == 1);
+
+        secondaryList.SelectedIndex = 0;
+        Invoke(window, "AddSubtitle", turkish, true, false);
+        vocabulary.UpdateSettings(settings with { HideTurkishSubtitles = true });
+        await WaitUntilAsync(() => primary.IsVisible && !secondary.IsVisible);
+        Require(!player.GetProperty<bool>("sub-visibility"), "A single Turkish subtitle must also be masked.");
+        VerifyReveal(primary);
+
+        vocabulary.UpdateSettings(settings);
+        Invoke(window, "SavePreferences", preferences);
+        Console.WriteLine("PASS: native dual subtitles, CC visibility, Turkish masking and mouse reveal in dual and single modes, interactive overlays and selection restore.");
+    }
+
+    private static void VerifyReveal(Border host)
+    {
+        var contents = (Grid)host.Child!;
+        Require(contents.Children[0].Opacity == 0 && contents.Children[1].Opacity == 1, "The subtitle must start masked.");
+        var pointer = new Avalonia.Input.Pointer(2, PointerType.Mouse, true);
+        var properties = new PointerPointProperties(RawInputModifiers.None, PointerUpdateKind.Other);
+        var root = TopLevel.GetTopLevel(host)!;
+        host.RaiseEvent(new PointerEventArgs(InputElement.PointerEnteredEvent, host, pointer, root, default, 0, properties, KeyModifiers.None));
+        Require(contents.Children[0].Opacity == 1 && contents.Children[1].Opacity == 0, "Hover must reveal the subtitle.");
+        host.RaiseEvent(new PointerEventArgs(InputElement.PointerExitedEvent, host, pointer, root, default, 1, properties, KeyModifiers.None));
+        Require(contents.Children[0].Opacity == 0 && contents.Children[1].Opacity == 1, "The subtitle must be masked again when the pointer leaves.");
     }
 
     private static void VerifyPopupPointerRouting(MainWindow window)

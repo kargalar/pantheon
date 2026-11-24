@@ -32,6 +32,8 @@ internal sealed class VocabularyWindow : Window
 
     private readonly CheckBox _enabledBox = new() { Content = "Etkileşimli altyazı (üzerine gel: çeviri, tıkla: listeye ekle)" };
     private readonly CheckBox _pauseBox = new() { Content = "Kelimenin üzerine gelince videoyu duraklat" };
+    private readonly CheckBox _hideTurkishBox = new() { Content = "Türkçe altyazıyı yalnızca üzerine gelince göster" };
+    private readonly ComboBox _turkishTrack = new() { MinWidth = 140 };
     private readonly ComboBox _language = new() { MinWidth = 170 };
 
     public VocabularyWindow(VocabularyStore store)
@@ -48,12 +50,17 @@ internal sealed class VocabularyWindow : Window
 
         foreach (var (code, name) in WordTranslator.Languages)
             _language.Items.Add(new ComboBoxItem { Content = $"{name}  ({code})", Tag = code });
+        _turkishTrack.Items.Add(new ComboBoxItem { Content = "Otomatik", Tag = TurkishSubtitleTrack.Auto });
+        _turkishTrack.Items.Add(new ComboBoxItem { Content = "Birinci altyazı", Tag = TurkishSubtitleTrack.Primary });
+        _turkishTrack.Items.Add(new ComboBoxItem { Content = "İkinci altyazı", Tag = TurkishSubtitleTrack.Secondary });
         foreach (var label in new[] { "En yeni", "A → Z", "En çok karşılaşılan" })
             _sort.Items.Add(label);
         _sort.SelectedIndex = 0;
 
         _enabledBox.IsCheckedChanged += (_, _) => SaveSettings();
         _pauseBox.IsCheckedChanged += (_, _) => SaveSettings();
+        _hideTurkishBox.IsCheckedChanged += (_, _) => SaveSettings();
+        _turkishTrack.SelectionChanged += (_, _) => SaveSettings();
         _language.SelectionChanged += (_, _) => SaveSettings();
         _search.TextChanged += (_, _) => Rebuild();
         _sort.SelectionChanged += (_, _) => Rebuild();
@@ -98,6 +105,17 @@ internal sealed class VocabularyWindow : Window
                     new TextBlock { Text = "AYARLAR", FontSize = 10, FontWeight = FontWeight.Bold, Foreground = Muted },
                     _enabledBox,
                     _pauseBox,
+                    _hideTurkishBox,
+                    new StackPanel
+                    {
+                        Orientation = Orientation.Horizontal,
+                        Spacing = 10,
+                        Children =
+                        {
+                            new TextBlock { Text = "Türkçe altyazı parçası", Foreground = Soft, VerticalAlignment = VerticalAlignment.Center },
+                            _turkishTrack
+                        }
+                    },
                     new TextBlock { Text = "Cümleyi çevirmek için altyazıya sağ tıkla.", Foreground = Soft, TextWrapping = TextWrapping.Wrap },
                     new StackPanel
                     {
@@ -161,6 +179,14 @@ internal sealed class VocabularyWindow : Window
         var settings = _store.Settings;
         _enabledBox.IsChecked = settings.Enabled;
         _pauseBox.IsChecked = settings.PauseOnHover;
+        _hideTurkishBox.IsChecked = settings.HideTurkishSubtitles;
+        _turkishTrack.IsEnabled = settings.HideTurkishSubtitles;
+        _turkishTrack.SelectedIndex = settings.TurkishSubtitleTrack switch
+        {
+            TurkishSubtitleTrack.Primary => 1,
+            TurkishSubtitleTrack.Secondary => 2,
+            _ => 0
+        };
         var index = 0;
         for (var i = 0; i < _language.Items.Count; i++)
             if (_language.Items[i] is ComboBoxItem { Tag: string code }
@@ -173,11 +199,15 @@ internal sealed class VocabularyWindow : Window
     {
         if (_updatingSettings) return;
         var code = (_language.SelectedItem as ComboBoxItem)?.Tag as string ?? _store.Settings.TargetLanguage;
-        _store.UpdateSettings(new VocabularySettings
+        _turkishTrack.IsEnabled = _hideTurkishBox.IsChecked == true;
+        _store.UpdateSettings(_store.Settings with
         {
             Enabled = _enabledBox.IsChecked == true,
             PauseOnHover = _pauseBox.IsChecked == true,
-            TargetLanguage = code
+            TargetLanguage = code,
+            HideTurkishSubtitles = _hideTurkishBox.IsChecked == true,
+            TurkishSubtitleTrack = (_turkishTrack.SelectedItem as ComboBoxItem)?.Tag is TurkishSubtitleTrack track
+                ? track : TurkishSubtitleTrack.Auto
         });
     }
 

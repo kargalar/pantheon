@@ -23,6 +23,15 @@ public sealed record VocabularySettings
     public string TargetLanguage { get; init; } = "tr";
     public bool PauseOnHover { get; init; } = true;
     public bool ShowSentenceTranslation { get; init; }
+    public bool HideTurkishSubtitles { get; init; }
+    public TurkishSubtitleTrack TurkishSubtitleTrack { get; init; }
+}
+
+public enum TurkishSubtitleTrack
+{
+    Auto,
+    Primary,
+    Secondary
 }
 
 public sealed class VocabularyData

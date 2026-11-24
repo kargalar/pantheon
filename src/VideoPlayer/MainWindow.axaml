@@ -47,6 +47,8 @@
         </StackPanel>
         <Border x:Name="InteractiveSubtitleHost" IsVisible="False" HorizontalAlignment="Center" VerticalAlignment="Bottom"
                 Background="Transparent" CornerRadius="10" Padding="12,4" />
+        <Border x:Name="SecondarySubtitleHost" IsVisible="False" HorizontalAlignment="Center" VerticalAlignment="Top"
+                Background="Transparent" CornerRadius="10" Padding="12,4" />
         <Border x:Name="DropOverlay" IsVisible="False" IsHitTestVisible="False" Background="#B0141414" CornerRadius="18">
           <Grid>
             <TextBlock x:Name="DropOverlayText" Text="{x:Static core:UiText.DropAVideoOrSubtitleFile}" FontSize="18" Foreground="#F2F2F2" HorizontalAlignment="Center" VerticalAlignment="Center" />
@@ -134,6 +136,52 @@
       </StackPanel>
     </Border>
 
+    <Border x:Name="SeekPreviewPanel" Grid.Row="1" Grid.ColumnSpan="2" ZIndex="7"
+            IsVisible="False" IsHitTestVisible="False"
+            HorizontalAlignment="Left" VerticalAlignment="Bottom"
+            Background="#EC141414" BorderBrush="#3E3E3E" BorderThickness="1" CornerRadius="12" Padding="10,8"
+            Margin="12,0,0,56">
+      <Border.Effect>
+        <DropShadowEffect BlurRadius="24" OffsetX="0" OffsetY="6" Color="#000000" Opacity="0.6" />
+      </Border.Effect>
+      <StackPanel Spacing="6">
+        <ItemsControl x:Name="SeekPreviewItems">
+          <ItemsControl.ItemsPanel>
+            <ItemsPanelTemplate>
+              <UniformGrid Rows="1" />
+            </ItemsPanelTemplate>
+          </ItemsControl.ItemsPanel>
+          <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="local:TimelinePreviewFrame">
+              <StackPanel Spacing="4" Margin="3,0">
+                <Border Height="86" CornerRadius="6" Background="#0D0D0D" BorderBrush="#2C2C2C" BorderThickness="1"
+                        ClipToBounds="True" Classes.center="{Binding IsCenter}">
+                  <Border.Styles>
+                    <Style Selector="Border.center">
+                      <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+                      <Setter Property="BorderThickness" Value="2" />
+                    </Style>
+                  </Border.Styles>
+                  <Image Source="{Binding Bitmap}" Stretch="UniformToFill" />
+                </Border>
+                <TextBlock Text="{Binding Label}" HorizontalAlignment="Center" FontSize="10.5" Foreground="#CFCFCF"
+                           Classes.center="{Binding IsCenter}">
+                  <TextBlock.Styles>
+                    <Style Selector="TextBlock.center">
+                      <Setter Property="Foreground" Value="#FFFFFF" />
+                      <Setter Property="FontWeight" Value="SemiBold" />
+                    </Style>
+                  </TextBlock.Styles>
+                </TextBlock>
+              </StackPanel>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+        <TextBlock x:Name="SeekPreviewTime" Text="{x:Static core:UiText.LoadingNearbyFrames}"
+                   HorizontalAlignment="Center" FontSize="10.5" Foreground="#9A9A9A" />
+      </StackPanel>
+    </Border>
+
     <Border x:Name="QueuePanel" Grid.Row="1" Grid.Column="1" Width="292" Margin="10,8,0,0" Padding="12"
             HorizontalAlignment="Right"
             Background="#181818" BorderBrush="#2D2D2D" BorderThickness="1" CornerRadius="14"
@@ -207,22 +255,6 @@
                 </Slider.Resources>
               </Slider>
               <Canvas x:Name="ChapterMarkers" IsHitTestVisible="False" />
-              <Border x:Name="SeekPreviewPanel" Grid.ColumnSpan="5" IsVisible="False" Width="1380" HorizontalAlignment="Left" VerticalAlignment="Bottom" Background="#181818" BorderBrush="#444444" BorderThickness="1" CornerRadius="10" Padding="8" Margin="0,0,0,8" IsHitTestVisible="False">
-                <StackPanel Spacing="4">
-                  <ItemsControl x:Name="SeekPreviewItems">
-                    <ItemsControl.ItemsPanel><ItemsPanelTemplate><StackPanel Orientation="Horizontal" Spacing="6" /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
-                    <ItemsControl.ItemTemplate>
-                      <DataTemplate x:DataType="local:TimelinePreviewFrame">
-                        <StackPanel Width="154" Spacing="4">
-                          <Border Height="92" CornerRadius="6" Background="#090909" ClipToBounds="True"><Image Source="{Binding Bitmap}" Stretch="UniformToFill" /></Border>
-                          <TextBlock Text="{Binding Label}" HorizontalAlignment="Center" FontSize="10" Foreground="#D0D0D0" />
-                        </StackPanel>
-                      </DataTemplate>
-                    </ItemsControl.ItemTemplate>
-                  </ItemsControl>
-                  <TextBlock x:Name="SeekPreviewTime" Text="{x:Static core:UiText.LoadingNearbyFrames}" HorizontalAlignment="Center" FontSize="10" Foreground="#999999" />
-                </StackPanel>
-              </Border>
             </Grid>
             <Grid x:Name="BrightnessControl" Grid.Column="4" ColumnDefinitions="Auto,*,Auto" Width="134" VerticalAlignment="Center">
               <TextBlock Text="🔆" FontSize="13" Foreground="#A7A7A7" VerticalAlignment="Center" Margin="0,0,4,0" ToolTip.Tip="{x:Static core:UiText.Brightness}" />
@@ -291,10 +323,16 @@
                       <!-- Mevcut Altyazı Parçaları -->
                       <Border Background="#131313" BorderBrush="#262626" BorderThickness="1" CornerRadius="10" Padding="9,8">
                         <StackPanel Spacing="5">
-                          <TextBlock Text="Mevcut Altyazı Parçaları" FontSize="12" FontWeight="SemiBold" Foreground="#B5B5B5" />
+                          <TextBlock Text="Birinci Altyazı" FontSize="12" FontWeight="SemiBold" Foreground="#B5B5B5" />
                           <TextBlock x:Name="NoSubtitlesNotice" Text="Gömülü veya yüklü altyazı parçası yok." Foreground="#7A7A7A" FontSize="11" IsVisible="False" Margin="2,0" />
                           <ListBox x:Name="SubtitleTrackList" MaxHeight="210" Background="#0F0F0F" Foreground="#F2F2F2"
                                    BorderBrush="#2A2A2A" BorderThickness="1" CornerRadius="8" AutomationProperties.Name="{x:Static core:UiText.SelectSubtitleTrack}" />
+                          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6" Margin="0,3,0,0">
+                            <TextBlock Text="İkinci Altyazı" FontSize="12" FontWeight="SemiBold" Foreground="#B5B5B5" VerticalAlignment="Center" />
+                            <Button x:Name="AddSecondarySubtitleButton" Grid.Column="1" Content="İkinci dosyayı ekle" />
+                          </Grid>
+                          <ListBox x:Name="SecondarySubtitleTrackList" MaxHeight="125" Background="#0F0F0F" Foreground="#F2F2F2"
+                                   BorderBrush="#2A2A2A" BorderThickness="1" CornerRadius="8" AutomationProperties.Name="İkinci altyazı parçasını seç" />
                         </StackPanel>
                       </Border>
 

@@ -14,6 +14,8 @@ public sealed partial class MainWindow
     private bool _subtitleAutomationStarted;
     private bool _onlineSubtitleSearchPending;
     private bool _subtitleMediaReady;
+    private string? _secondarySubtitlePath;
+    private int? _secondarySubtitleTrackId;
     private long _subtitleOperationRevision;
     private string _subtitleAutomationStatus = "";
     private bool _updatingSubtitlePickerControls;
@@ -108,6 +110,7 @@ public sealed partial class MainWindow
         OnlineSearchResultsList.SelectionChanged += (_, _) => _ = OnOnlineSearchResultSelectedAsync();
         SynchronizeSubtitleButton.Click += (_, _) => _ = RunSubtitleAutomationAsync(findOnline: false, synchronize: true, isManual: true);
         AddSubtitleButton.Click += (_, _) => _ = OpenSubtitleAsync();
+        AddSecondarySubtitleButton.Click += (_, _) => _ = OpenSubtitleAsync(secondary: true);
         Player.FileLoaded += (_, _) =>
         {
             var generation = Volatile.Read(ref _mediaLoadGeneration);
@@ -321,7 +324,7 @@ public sealed partial class MainWindow
             embeddedSubtitles.Add(new EmbeddedSubtitleTrack(
                 ReadTrackProperty(index, "codec", ""),
                 ReadTrackProperty(index, "forced", false),
-                ReadTrackProperty(index, "selected", false),
+                ReadTrackProperty(index, "main-selection", -1) == 0,
                 ReadTrackProperty(index, "lang", ""),
                 ReadTrackProperty(index, "title", "")));
         }
@@ -395,15 +398,105 @@ public sealed partial class MainWindow
         }
     }
 
+    private T ReadCurrentSubtitleProperty<T>(bool secondary, string property, T fallback)
+    {
+        try { return Player.GetProperty<T>($"current-tracks/{(secondary ? "sub2" : "sub")}/{property}") ?? fallback; }
+        catch (MpvException) { return fallback; }
+    }
+
+    private int? ReadCurrentSubtitleTrackId(bool secondary)
+    {
+        var id = ReadCurrentSubtitleProperty(secondary, "id", 0);
+        return id > 0 ? id : null;
+    }
+
+    private void OnSecondarySubtitleTrackSelectionChanged()
+    {
+        if (_updatingTrackSelectors || !_subtitleMediaReady || SecondarySubtitleTrackList.SelectedItem is not ListBoxItem item) return;
+        try
+        {
+            var trackId = (item.Tag as MediaTrackOption)?.Id;
+            SetSecondarySubtitleTrack(trackId);
+            SaveSecondarySubtitleSelection();
+        }
+        catch (MpvException exception) { AppLogger.Error("Secondary subtitle track selection failed", exception); }
+    }
+
+    private void SetSecondarySubtitleTrack(int? id)
+    {
+        if (id is { } trackId) Player.SetProperty("secondary-sid", (long)trackId);
+        else Player.SetPropertyString("secondary-sid", "no");
+
+        var selectedId = ReadCurrentSubtitleTrackId(secondary: true);
+        var path = ReadCurrentSubtitleProperty(secondary: true, "external-filename", "");
+        _secondarySubtitlePath = string.IsNullOrWhiteSpace(path) ? null : path;
+        _secondarySubtitleTrackId = _secondarySubtitlePath is null ? selectedId : null;
+    }
+
+    private void AddSecondarySubtitle(string path, bool restoring = false)
+    {
+        if (!_subtitleMediaReady || !MediaPathRules.IsSupportedSubtitle(path) || !File.Exists(path)) return;
+        try
+        {
+            var fullPath = Path.GetFullPath(path);
+            RepairSynchronizedSubtitleEncoding(fullPath, _preferences.SubtitleCodepage);
+            var id = FindLoadedSubtitleId(fullPath);
+            if (id is null)
+            {
+                Player.SubAdd(fullPath, LoadOption.Auto).Invoke();
+                id = FindLoadedSubtitleId(fullPath);
+            }
+            if (id is null) throw new IOException("The secondary subtitle track was not loaded.");
+            if (id == ReadCurrentSubtitleTrackId(secondary: false))
+            {
+                if (!restoring) ShowStatusNotification("Bu dosya zaten birinci altyazı olarak seçili.");
+                return;
+            }
+            SetSecondarySubtitleTrack(id);
+            if (!restoring) SaveSecondarySubtitleSelection();
+        }
+        catch (Exception exception) when (exception is MpvException or IOException or UnauthorizedAccessException
+            or ArgumentException or NotSupportedException)
+        {
+            AppLogger.Error("Secondary subtitle could not be loaded", exception);
+            if (!restoring) _ = ShowMessageAsync(UiText.CouldNotOpenSubtitle, UiText.UnsupportedMediaHelp);
+        }
+    }
+
+    private void RestoreSecondarySubtitle()
+    {
+        var path = _secondarySubtitlePath;
+        var id = _secondarySubtitleTrackId;
+        _secondarySubtitlePath = null;
+        _secondarySubtitleTrackId = null;
+        if (path is not null) AddSecondarySubtitle(path, restoring: true);
+        else if (id is { } trackId && trackId != ReadCurrentSubtitleTrackId(secondary: false)
+            && _trackMetadataCache?.Any(track => track.Type == "sub" && track.Option.Id == trackId) == true)
+            SetSecondarySubtitleTrack(trackId);
+        UpdateSubtitlePresentation();
+    }
+
+    private void SaveSecondarySubtitleSelection()
+    {
+        if (ReadCurrentSubtitleTrackId(secondary: true) is not null)
+            SavePreferences(_preferences with { SubtitlesVisible = true });
+        else if (ReadCurrentSubtitleTrackId(secondary: false) is null)
+            SavePreferences(_preferences with { SubtitlesVisible = false });
+        UpdateSubtitlePresentation();
+        UpdateSubtitleDelayTooltip();
+        SaveCurrentProgress(force: true);
+    }
+
     private string BuildActiveSubtitleSummary()
     {
         if (_currentVideo is null) return "Video açık değil";
         if (!_preferences.SubtitlesVisible) return "Altyazı gizli";
-        if (_selectedExternalSubtitlePath is { } externalPath)
-            return $"Aktif: {Path.GetFileName(externalPath)}";
-        if (SubtitleTrackList.SelectedItem is ListBoxItem { Tag: MediaTrackOption track })
-            return $"Aktif: {track.Label}";
-        return "Aktif altyazı yok";
+        var labels = new List<string>();
+        if (SubtitleTrackList.SelectedItem is ListBoxItem { Tag: MediaTrackOption primary })
+            labels.Add($"1. {(_selectedExternalSubtitlePath is { } externalPath ? Path.GetFileName(externalPath) : primary.Label)}");
+        if (SecondarySubtitleTrackList.SelectedItem is ListBoxItem { Tag: MediaTrackOption secondary })
+            labels.Add($"2. {(_secondarySubtitlePath is { } path ? Path.GetFileName(path) : secondary.Label)}");
+        return labels.Count == 0 ? "Aktif altyazı yok" : string.Join("   /   ", labels);
     }
 
     private void RefreshSubtitlePickerContent()
@@ -451,6 +544,8 @@ public sealed partial class MainWindow
         SubtitleSearchQueryBox.IsEnabled = hasVideo;
         SynchronizeSubtitleButton.IsEnabled = hasVideo;
         AddSubtitleButton.IsEnabled = hasVideo;
+        AddSecondarySubtitleButton.IsEnabled = _subtitleMediaReady;
+        SecondarySubtitleTrackList.IsEnabled = _subtitleMediaReady;
         SubtitleDelayEarlierButton.IsEnabled = hasVideo;
         SubtitleDelayLaterButton.IsEnabled = hasVideo;
         SubtitleDelayResetButton.IsEnabled = hasVideo && Math.Abs(_subtitleDelaySeconds) > 0.001;
@@ -462,13 +557,13 @@ public sealed partial class MainWindow
             foreach (var file in localFiles)
             {
                 var fileName = Path.GetFileName(file);
-                var isLoaded = _loadedSubtitles.Contains(Path.GetFullPath(file))
-                    || PathsEqual(_selectedExternalSubtitlePath, file);
+                var selection = PathsEqual(_selectedExternalSubtitlePath, file) ? "Birinci altyazı"
+                    : PathsEqual(_secondarySubtitlePath, file) ? "İkinci altyazı" : null;
                 var item = new ListBoxItem
                 {
-                    Content = isLoaded ? $"✓ {fileName} (Aktif)" : fileName,
+                    Content = selection is null ? fileName : $"✓ {fileName} ({selection})",
                     Tag = file,
-                    Foreground = isLoaded ? Brush.Parse("#00BC7D") : Brush.Parse("#F2F2F2")
+                    Foreground = selection is null ? Brush.Parse("#F2F2F2") : Brush.Parse("#00BC7D")
                 };
                 ToolTip.SetTip(item, fileName);
                 LocalFolderSubtitleList.Items.Add(item);

@@ -362,6 +362,7 @@ internal static class ShortcutGestureRules
             "<" or ">" or "oem102" => "Oem102",
             "plus" => "OemPlus",
             "minus" => "OemMinus",
+            "rightctrl" => "RightCtrl",
             _ => parts[^1]
         };
         var modifiers = parts[..^1].Select(part => part.ToLowerInvariant() switch

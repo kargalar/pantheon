@@ -15,6 +15,7 @@ internal sealed class SettingsWindow : Window
     private readonly Action<PlayerPreferences> _savePreferences;
     private readonly StackPanel _navigation;
     private readonly ContentControl _pageContent;
+    private readonly RightCtrlTap _rightCtrlTap = new();
     private TextBlock? _shortcutStatus;
     private PlayerPreferences _preferences;
     private string? _capturingAction;
@@ -78,6 +79,10 @@ internal sealed class SettingsWindow : Window
         Content = root;
         ShowCategory("appearance");
         AddHandler(KeyDownEvent, OnKeyDown, RoutingStrategies.Tunnel);
+        AddHandler(KeyUpEvent, OnKeyUp, RoutingStrategies.Tunnel, handledEventsToo: true);
+        AddHandler(PointerPressedEvent, (_, _) => _rightCtrlTap.Cancel(), RoutingStrategies.Tunnel, handledEventsToo: true);
+        AddHandler(PointerWheelChangedEvent, (_, _) => _rightCtrlTap.Cancel(), RoutingStrategies.Tunnel, handledEventsToo: true);
+        Deactivated += (_, _) => _rightCtrlTap.Reset();
     }
 
     private Control CreateTitleBar()
@@ -866,30 +871,39 @@ internal sealed class SettingsWindow : Window
         for (var index = 0; index < bindings.Count; index++)
         {
             var bindingIndex = index;
+            var binding = new StackPanel
+            {
+                Orientation = Avalonia.Layout.Orientation.Horizontal,
+                Spacing = 5,
+                Margin = new Thickness(0, 0, 5, 4)
+            };
             var gestureButton = CreateButton(FormatShortcutDisplay(bindings[index]));
-            gestureButton.MinWidth = 72;
-            gestureButton.Margin = new Thickness(0, 0, 5, 0);
+            gestureButton.MinWidth = 60;
             gestureButton.HorizontalContentAlignment = Avalonia.Layout.HorizontalAlignment.Center;
             gestureButton.Click += (_, _) => BeginShortcutCapture(action, bindingIndex, false, gestureButton, status);
-            bindingButtons.Children.Add(gestureButton);
+            binding.Children.Add(gestureButton);
+            bindingButtons.Children.Add(binding);
             if (bindings.Count <= 1) continue;
             var remove = CreateButton("×");
             remove.Width = 34;
-            remove.Margin = new Thickness(0, 0, 5, 0);
             ToolTip.SetTip(remove, UiText.RemoveThisShortcut);
             remove.Click += (_, _) => RemoveShortcut(action, bindingIndex);
-            bindingButtons.Children.Add(remove);
+            binding.Children.Add(remove);
         }
         var add = CreateButton("+");
-        add.Width = 38;
+        add.MinWidth = 38;
+        add.Margin = new Thickness(0, 0, 0, 4);
+        add.HorizontalContentAlignment = Avalonia.Layout.HorizontalAlignment.Center;
         ToolTip.SetTip(add, UiText.AddAnotherShortcutToThisAction);
         add.Click += (_, _) => BeginShortcutCapture(action, bindings.Count, true, add, status);
         bindingButtons.Children.Add(add);
 
-        var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Margin = new Thickness(0, 0, 0, 2) };
+        var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,2*"), Margin = new Thickness(0, 0, 0, 2) };
         row.Children.Add(new TextBlock
         {
             Text = label,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 0, 8, 4),
             Foreground = Brush.Parse("#EAEAEA"),
             VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center
         });
@@ -908,39 +922,48 @@ internal sealed class SettingsWindow : Window
 
     private void OnKeyDown(object? sender, KeyEventArgs e)
     {
+        _rightCtrlTap.OnKeyDown(e.Key, e.KeyModifiers);
+        if (e.Key != Key.RightCtrl && ShortcutGesture.TryFromAvalonia(e.Key, e.KeyModifiers, out var gesture)
+            && HandleShortcut(gesture))
+            e.Handled = true;
+    }
+
+    private void OnKeyUp(object? sender, KeyEventArgs e)
+    {
+        if (_rightCtrlTap.OnKeyUp(e.Key)
+            && HandleShortcut(new ShortcutGesture(ShortcutGesture.RightCtrl, KeyModifiers.None)))
+            e.Handled = true;
+    }
+
+    private bool HandleShortcut(ShortcutGesture gesture)
+    {
+        var gestureString = gesture.ToString();
         if (_capturingAction is null)
         {
-            if (ShortcutGesture.TryFromAvalonia(e.Key, e.KeyModifiers, out var toggleGesture)
-                && ShortcutBindingRules.Parse(_preferences.Shortcuts[ShortcutDefaults.ToggleSettings])
-                    .Contains(toggleGesture.ToString(), StringComparer.OrdinalIgnoreCase))
-            {
-                e.Handled = true;
-                Close();
-            }
-            return;
+            if (ShortcutBindingRules.FindAction(_preferences.Shortcuts, gestureString) != ShortcutDefaults.ToggleSettings)
+                return false;
+            Close();
+            return true;
         }
-        if (!ShortcutGesture.TryFromAvalonia(e.Key, e.KeyModifiers, out var gesture)) return;
 
-        e.Handled = true;
         var action = _capturingAction;
         _capturingAction = null;
-        var gestureString = gesture.ToString();
         if (ShortcutBindingRules.IsAssignedToAnotherAction(_preferences.Shortcuts, action, gestureString))
         {
             ShowCategory("keyboard");
             if (_shortcutStatus is not null)
                 _shortcutStatus.Text = UiText.Format(UiText.ShortcutAssignedElsewhereFormat, gesture);
-            return;
+            return true;
         }
 
         var actionBindings = ShortcutBindingRules.Parse(_preferences.Shortcuts[action]).ToList();
         if (actionBindings.Select((existing, index) => (existing, index)).Any(binding =>
-            binding.existing.Equals(gestureString, StringComparison.OrdinalIgnoreCase)
+            ShortcutGesture.TryParse(binding.existing, out var existingGesture) && existingGesture == gesture
             && (_addingGesture || binding.index != _capturingGestureIndex)))
         {
             ShowCategory("keyboard");
             if (_shortcutStatus is not null) _shortcutStatus.Text = UiText.Format(UiText.ShortcutAlreadyAssignedFormat, gesture);
-            return;
+            return true;
         }
         if (_addingGesture) actionBindings.Add(gestureString);
         else if (_capturingGestureIndex is { } replaceIndex && replaceIndex < actionBindings.Count)
@@ -953,6 +976,7 @@ internal sealed class SettingsWindow : Window
         _addingGesture = false;
         UpdatePreferences(_preferences with { Shortcuts = shortcuts }, applyAppearance: false);
         ShowCategory("keyboard");
+        return true;
     }
 
     private void BeginShortcutCapture(string action, int index, bool add, Button button, TextBlock? status)

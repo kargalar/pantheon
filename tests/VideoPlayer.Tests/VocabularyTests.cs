@@ -28,15 +28,35 @@ public sealed class VocabularyTests
         {
             var store = new VocabularyStore(path);
             store.Add(new VocabularyEntry { Word = "bank", Display = "Bank", Translation = "banka" });
-            store.UpdateSettings(store.Settings with { Enabled = true, TargetLanguage = "de" });
+            store.UpdateSettings(store.Settings with
+            {
+                Enabled = true,
+                TargetLanguage = "de",
+                HideTurkishSubtitles = true,
+                TurkishSubtitleTrack = TurkishSubtitleTrack.Secondary
+            });
 
             var reloaded = new VocabularyStore(path);
             Assert.True(reloaded.Contains("bank"));
             Assert.Equal("banka", reloaded.Get("bank")!.Translation);
             Assert.True(reloaded.Settings.Enabled);
             Assert.Equal("de", reloaded.Settings.TargetLanguage);
+            Assert.True(reloaded.Settings.HideTurkishSubtitles);
+            Assert.Equal(TurkishSubtitleTrack.Secondary, reloaded.Settings.TurkishSubtitleTrack);
         }
         finally { File.Delete(path); }
+    }
+
+    [Theory]
+    [InlineData("tur", "", "", true)]
+    [InlineData("tr-TR", "", "", true)]
+    [InlineData("und", "Türkçe (SDH)", "", true)]
+    [InlineData("", "", "Example.Show.TR.srt", true)]
+    [InlineData("eng", "", "Example.Show.TR.srt", false)]
+    [InlineData("", "", "Turn.It.Up.srt", false)]
+    public void RecognizesTurkishSubtitleLabels(string language, string title, string path, bool expected)
+    {
+        Assert.Equal(expected, TurkishSubtitleRules.IsTurkish(language, title, path));
     }
 
     [Fact]

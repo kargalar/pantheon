@@ -30,11 +30,12 @@ public sealed class ToneMappedVideoView : OpenGlView
         var height = MpvContext.GetProperty<int>("video-out-params/dh");
         if (width <= 0 || height <= 0) throw new InvalidOperationException("No video frame is available.");
         var subtitlesVisible = MpvContext.GetProperty<bool>("sub-visibility");
+        var secondarySubtitlesVisible = MpvContext.GetProperty<bool>("secondary-sub-visibility");
         var osdLevel = MpvContext.GetProperty<long>("osd-level");
         var aspect = MpvContext.GetProperty<string>("video-aspect-override");
         var keepAspect = MpvContext.GetProperty<bool>("keepaspect");
         var panscan = MpvContext.GetProperty<double>("panscan");
-        var settings = new CaptureSettings(subtitlesVisible, osdLevel, aspect, keepAspect, panscan);
+        var settings = new CaptureSettings(subtitlesVisible, secondarySubtitlesVisible, osdLevel, aspect, keepAspect, panscan);
         var request = new CaptureRequest(width, height, settings);
         byte[] pixels;
         try
@@ -42,6 +43,7 @@ public sealed class ToneMappedVideoView : OpenGlView
             // Capture-only settings are restored inside the render callback so playback
             // can draw its next frame without showing the temporary capture layout.
             MpvContext.SetProperty("sub-visibility", includeSubtitles && subtitlesVisible);
+            MpvContext.SetProperty("secondary-sub-visibility", includeSubtitles && secondarySubtitlesVisible);
             MpvContext.SetProperty("osd-level", 0L);
             MpvContext.SetPropertyString("video-aspect-override", "no");
             MpvContext.SetProperty("keepaspect", true);
@@ -172,6 +174,7 @@ public sealed class ToneMappedVideoView : OpenGlView
         MpvContext.SetProperty("panscan", settings.Panscan);
         MpvContext.SetProperty("osd-level", settings.OsdLevel);
         MpvContext.SetProperty("sub-visibility", settings.SubtitlesVisible);
+        MpvContext.SetProperty("secondary-sub-visibility", settings.SecondarySubtitlesVisible);
     }
 
     private unsafe byte[] RenderCapture(GlInterface gl, int windowFramebuffer, int width, int height)
@@ -232,7 +235,7 @@ public sealed class ToneMappedVideoView : OpenGlView
     [UnmanagedFunctionPointer(CallingConvention.Winapi)]
     private unsafe delegate void ReadPixels(int x, int y, int width, int height, int format, int type, void* pixels);
 
-    private sealed record CaptureSettings(bool SubtitlesVisible, long OsdLevel, string Aspect, bool KeepAspect, double Panscan);
+    private sealed record CaptureSettings(bool SubtitlesVisible, bool SecondarySubtitlesVisible, long OsdLevel, string Aspect, bool KeepAspect, double Panscan);
 
     private sealed record CaptureRequest(int Width, int Height, CaptureSettings? Settings = null)
     {

@@ -7,7 +7,9 @@ public readonly record struct PlaybackProgress(
     double SubtitleDelaySeconds = 0,
     double? PlaybackSpeed = null,
     string? SubtitlePath = null,
-    int? SubtitleTrackId = null);
+    int? SubtitleTrackId = null,
+    string? SecondarySubtitlePath = null,
+    int? SecondarySubtitleTrackId = null);
 
 public static class PlaybackProgressRules
 {
@@ -19,7 +21,9 @@ public static class PlaybackProgressRules
         || previousProgress.SubtitleDelaySeconds != current.SubtitleDelaySeconds
         || previousProgress.PlaybackSpeed != current.PlaybackSpeed
         || !string.Equals(previousProgress.SubtitlePath, current.SubtitlePath, StringComparison.OrdinalIgnoreCase)
-        || previousProgress.SubtitleTrackId != current.SubtitleTrackId;
+        || previousProgress.SubtitleTrackId != current.SubtitleTrackId
+        || !string.Equals(previousProgress.SecondarySubtitlePath, current.SecondarySubtitlePath, StringComparison.OrdinalIgnoreCase)
+        || previousProgress.SecondarySubtitleTrackId != current.SecondarySubtitleTrackId;
 }
 
 public sealed class PlaybackProgressStore
@@ -71,6 +75,8 @@ public sealed class PlaybackProgressStore
         private double? _playbackSpeed;
         private string? _subtitlePath;
         private int? _subtitleTrackId;
+        private string? _secondarySubtitlePath;
+        private int? _secondarySubtitleTrackId;
 
         public LoadedHistory Read(Stream stream)
         {
@@ -172,7 +178,9 @@ public sealed class PlaybackProgressStore
                         && !(reader.TokenType == JsonTokenType.Null
                             && _progressProperty is nameof(PlaybackProgress.PlaybackSpeed)
                                 or nameof(PlaybackProgress.SubtitlePath)
-                                or nameof(PlaybackProgress.SubtitleTrackId)))
+                                or nameof(PlaybackProgress.SubtitleTrackId)
+                                or nameof(PlaybackProgress.SecondarySubtitlePath)
+                                or nameof(PlaybackProgress.SecondarySubtitleTrackId)))
                         _currentEntryHasProgressObject = false;
                     break;
             }
@@ -202,6 +210,8 @@ public sealed class PlaybackProgressStore
                 _playbackSpeed = null;
                 _subtitlePath = null;
                 _subtitleTrackId = null;
+                _secondarySubtitlePath = null;
+                _secondarySubtitleTrackId = null;
             }
         }
 
@@ -256,30 +266,36 @@ public sealed class PlaybackProgressStore
                 _subtitleDelaySeconds = number;
             else if (string.Equals(_progressProperty, nameof(PlaybackProgress.PlaybackSpeed), StringComparison.Ordinal))
                 _playbackSpeed = number;
-            else if (string.Equals(_progressProperty, nameof(PlaybackProgress.SubtitleTrackId), StringComparison.Ordinal))
+            else if (_progressProperty is nameof(PlaybackProgress.SubtitleTrackId) or nameof(PlaybackProgress.SecondarySubtitleTrackId))
             {
                 if (number < int.MinValue || number > int.MaxValue || number != Math.Truncate(number))
                     _currentEntryHasProgressObject = false;
-                else
+                else if (_progressProperty == nameof(PlaybackProgress.SubtitleTrackId))
                     _subtitleTrackId = (int)number;
+                else
+                    _secondarySubtitleTrackId = (int)number;
             }
         }
 
         private void ReadString(ref Utf8JsonReader reader)
         {
-            if (_readingProgress && reader.CurrentDepth == _progressDepth + 1
-                && string.Equals(_progressProperty, nameof(PlaybackProgress.SubtitlePath), StringComparison.Ordinal))
+            if (!_readingProgress || reader.CurrentDepth != _progressDepth + 1) return;
+            if (_progressProperty == nameof(PlaybackProgress.SubtitlePath))
                 _subtitlePath = reader.GetString();
+            else if (_progressProperty == nameof(PlaybackProgress.SecondarySubtitlePath))
+                _secondarySubtitlePath = reader.GetString();
         }
 
         private static bool IsNumericProgressProperty(string? property) =>
             property is nameof(PlaybackProgress.PositionSeconds)
                 or nameof(PlaybackProgress.SubtitleDelaySeconds)
                 or nameof(PlaybackProgress.PlaybackSpeed)
-                or nameof(PlaybackProgress.SubtitleTrackId);
+                or nameof(PlaybackProgress.SubtitleTrackId)
+                or nameof(PlaybackProgress.SecondarySubtitleTrackId);
 
         private static bool IsProgressProperty(string? property) =>
-            IsNumericProgressProperty(property) || property is nameof(PlaybackProgress.SubtitlePath);
+            IsNumericProgressProperty(property) || property is nameof(PlaybackProgress.SubtitlePath)
+                or nameof(PlaybackProgress.SecondarySubtitlePath);
 
         private void CompleteCurrentEntry()
         {
@@ -304,17 +320,19 @@ public sealed class PlaybackProgressStore
                 _progress.Remove(_recencyOrder.Dequeue());
                 _wasTrimmed = true;
             }
-            string? fullSubtitlePath = null;
-            if (!string.IsNullOrWhiteSpace(_subtitlePath))
-            {
-                try { fullSubtitlePath = Path.GetFullPath(_subtitlePath); }
-                catch (Exception exception) when (exception is ArgumentException or IOException
-                    or UnauthorizedAccessException or NotSupportedException or System.Security.SecurityException)
-                { }
-            }
             _progress.Add(fullPath, new PlaybackProgress(
-                _positionSeconds, _subtitleDelaySeconds, _playbackSpeed, fullSubtitlePath, _subtitleTrackId));
+                _positionSeconds, _subtitleDelaySeconds, _playbackSpeed, GetFullSubtitlePath(_subtitlePath), _subtitleTrackId,
+                GetFullSubtitlePath(_secondarySubtitlePath), _secondarySubtitleTrackId));
             _recencyOrder.Enqueue(fullPath);
+        }
+
+        private static string? GetFullSubtitlePath(string? path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return null;
+            try { return Path.GetFullPath(path); }
+            catch (Exception exception) when (exception is ArgumentException or IOException
+                or UnauthorizedAccessException or NotSupportedException or System.Security.SecurityException)
+            { return null; }
         }
     }
 

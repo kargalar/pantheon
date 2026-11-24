@@ -51,7 +51,7 @@ public static class UiText
     public const string ChooseScreenshotFolder = "Choose screenshot folder";
     public const string VideoDisplayHelp = "Choose the video aspect ratio and how it fits the window. Changes apply during playback.";
     public const string ChooseWhereSubtitleFreeFramesAreSavedEach = "Choose where subtitle-free frames are saved. Each video gets its own subfolder named after its title.";
-    public const string ShortcutEditingHelp = "Click a shortcut and press the key combination you want. Changes are saved immediately.";
+    public const string ShortcutEditingHelp = "Click + to add a shortcut or click an existing shortcut to change it. Changes are saved immediately.";
     public const string ClickToPlayDragToReorderClickTo = "Click to play; drag to reorder; click × to remove";
     public const string Close = "Close";
     public const string CloseWindow = "Close window";
@@ -184,7 +184,7 @@ public static class UiText
     public const string PlaylistIsTooLong = "Playlist is too long";
     public const string Portuguese = "Portuguese";
     public const string PreservingSavedManualSubtitleTiming = "Preserving saved manual subtitle timing.";
-    public const string ShortcutCaptureHelp = "Press a key combination to save the shortcut. An action can have multiple shortcuts.";
+    public const string ShortcutCaptureHelp = "Press a key or key combination to save the shortcut.";
     public const string PreviousAndNextFramesSpacingAdaptsToThe = "Previous and next frames · spacing adapts to the video duration";
     public const string PreviousChapter = "Previous chapter";
     public const string PreviousFrame = "Previous frame";
