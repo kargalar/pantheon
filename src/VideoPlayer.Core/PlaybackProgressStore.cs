@@ -9,7 +9,18 @@ public readonly record struct PlaybackProgress(
     string? SubtitlePath = null,
     int? SubtitleTrackId = null,
     string? SecondarySubtitlePath = null,
-    int? SecondarySubtitleTrackId = null);
+    int? SecondarySubtitleTrackId = null,
+    int? AudioTrackId = null,
+    bool? SubtitlesVisible = null,
+    bool? SubtitlePathIsAutomatic = null)
+{
+    // Track ID 0 records an explicit "off" selection. Null leaves the default in effect.
+    public PlaybackProgress? ForCompletedPlayback() =>
+        AudioTrackId is not null || SubtitleTrackId is not null || SubtitlePath is not null
+        || SecondarySubtitleTrackId is not null || SecondarySubtitlePath is not null || SubtitlesVisible is not null
+            ? this with { PositionSeconds = 0, SubtitleDelaySeconds = 0, PlaybackSpeed = null }
+            : null;
+}
 
 public static class PlaybackProgressRules
 {
@@ -23,7 +34,10 @@ public static class PlaybackProgressRules
         || !string.Equals(previousProgress.SubtitlePath, current.SubtitlePath, StringComparison.OrdinalIgnoreCase)
         || previousProgress.SubtitleTrackId != current.SubtitleTrackId
         || !string.Equals(previousProgress.SecondarySubtitlePath, current.SecondarySubtitlePath, StringComparison.OrdinalIgnoreCase)
-        || previousProgress.SecondarySubtitleTrackId != current.SecondarySubtitleTrackId;
+        || previousProgress.SecondarySubtitleTrackId != current.SecondarySubtitleTrackId
+        || previousProgress.AudioTrackId != current.AudioTrackId
+        || previousProgress.SubtitlesVisible != current.SubtitlesVisible
+        || previousProgress.SubtitlePathIsAutomatic != current.SubtitlePathIsAutomatic;
 }
 
 public sealed class PlaybackProgressStore
@@ -77,6 +91,9 @@ public sealed class PlaybackProgressStore
         private int? _subtitleTrackId;
         private string? _secondarySubtitlePath;
         private int? _secondarySubtitleTrackId;
+        private int? _audioTrackId;
+        private bool? _subtitlesVisible;
+        private bool? _subtitlePathIsAutomatic;
 
         public LoadedHistory Read(Stream stream)
         {
@@ -170,6 +187,20 @@ public sealed class PlaybackProgressStore
                     break;
                 case JsonTokenType.True:
                 case JsonTokenType.False:
+                    if (_readingProgress && reader.CurrentDepth == _progressDepth + 1)
+                    {
+                        if (_progressProperty == nameof(PlaybackProgress.SubtitlesVisible))
+                        {
+                            _subtitlesVisible = reader.GetBoolean();
+                            break;
+                        }
+                        if (_progressProperty == nameof(PlaybackProgress.SubtitlePathIsAutomatic))
+                        {
+                            _subtitlePathIsAutomatic = reader.GetBoolean();
+                            break;
+                        }
+                    }
+                    goto case JsonTokenType.Null;
                 case JsonTokenType.Null:
                     if (_hasCurrentEntry && !_readingProgress && reader.CurrentDepth == 1)
                         CompleteCurrentEntry();
@@ -180,7 +211,10 @@ public sealed class PlaybackProgressStore
                                 or nameof(PlaybackProgress.SubtitlePath)
                                 or nameof(PlaybackProgress.SubtitleTrackId)
                                 or nameof(PlaybackProgress.SecondarySubtitlePath)
-                                or nameof(PlaybackProgress.SecondarySubtitleTrackId)))
+                                or nameof(PlaybackProgress.SecondarySubtitleTrackId)
+                                or nameof(PlaybackProgress.AudioTrackId)
+                                or nameof(PlaybackProgress.SubtitlesVisible)
+                                or nameof(PlaybackProgress.SubtitlePathIsAutomatic)))
                         _currentEntryHasProgressObject = false;
                     break;
             }
@@ -212,6 +246,9 @@ public sealed class PlaybackProgressStore
                 _subtitleTrackId = null;
                 _secondarySubtitlePath = null;
                 _secondarySubtitleTrackId = null;
+                _audioTrackId = null;
+                _subtitlesVisible = null;
+                _subtitlePathIsAutomatic = null;
             }
         }
 
@@ -266,15 +303,20 @@ public sealed class PlaybackProgressStore
                 _subtitleDelaySeconds = number;
             else if (string.Equals(_progressProperty, nameof(PlaybackProgress.PlaybackSpeed), StringComparison.Ordinal))
                 _playbackSpeed = number;
-            else if (_progressProperty is nameof(PlaybackProgress.SubtitleTrackId) or nameof(PlaybackProgress.SecondarySubtitleTrackId))
+            else if (_progressProperty is nameof(PlaybackProgress.SubtitleTrackId)
+                or nameof(PlaybackProgress.SecondarySubtitleTrackId) or nameof(PlaybackProgress.AudioTrackId))
             {
                 if (number < int.MinValue || number > int.MaxValue || number != Math.Truncate(number))
                     _currentEntryHasProgressObject = false;
                 else if (_progressProperty == nameof(PlaybackProgress.SubtitleTrackId))
                     _subtitleTrackId = (int)number;
-                else
+                else if (_progressProperty == nameof(PlaybackProgress.SecondarySubtitleTrackId))
                     _secondarySubtitleTrackId = (int)number;
+                else
+                    _audioTrackId = (int)number;
             }
+            else if (_progressProperty is nameof(PlaybackProgress.SubtitlesVisible) or nameof(PlaybackProgress.SubtitlePathIsAutomatic))
+                _currentEntryHasProgressObject = false;
         }
 
         private void ReadString(ref Utf8JsonReader reader)
@@ -284,6 +326,8 @@ public sealed class PlaybackProgressStore
                 _subtitlePath = reader.GetString();
             else if (_progressProperty == nameof(PlaybackProgress.SecondarySubtitlePath))
                 _secondarySubtitlePath = reader.GetString();
+            else if (_progressProperty is nameof(PlaybackProgress.SubtitlesVisible) or nameof(PlaybackProgress.SubtitlePathIsAutomatic))
+                _currentEntryHasProgressObject = false;
         }
 
         private static bool IsNumericProgressProperty(string? property) =>
@@ -291,11 +335,13 @@ public sealed class PlaybackProgressStore
                 or nameof(PlaybackProgress.SubtitleDelaySeconds)
                 or nameof(PlaybackProgress.PlaybackSpeed)
                 or nameof(PlaybackProgress.SubtitleTrackId)
-                or nameof(PlaybackProgress.SecondarySubtitleTrackId);
+                or nameof(PlaybackProgress.SecondarySubtitleTrackId)
+                or nameof(PlaybackProgress.AudioTrackId);
 
         private static bool IsProgressProperty(string? property) =>
             IsNumericProgressProperty(property) || property is nameof(PlaybackProgress.SubtitlePath)
-                or nameof(PlaybackProgress.SecondarySubtitlePath);
+                or nameof(PlaybackProgress.SecondarySubtitlePath)
+                or nameof(PlaybackProgress.SubtitlesVisible) or nameof(PlaybackProgress.SubtitlePathIsAutomatic);
 
         private void CompleteCurrentEntry()
         {
@@ -322,7 +368,8 @@ public sealed class PlaybackProgressStore
             }
             _progress.Add(fullPath, new PlaybackProgress(
                 _positionSeconds, _subtitleDelaySeconds, _playbackSpeed, GetFullSubtitlePath(_subtitlePath), _subtitleTrackId,
-                GetFullSubtitlePath(_secondarySubtitlePath), _secondarySubtitleTrackId));
+                GetFullSubtitlePath(_secondarySubtitlePath), _secondarySubtitleTrackId, _audioTrackId, _subtitlesVisible,
+                _subtitlePathIsAutomatic));
             _recencyOrder.Enqueue(fullPath);
         }
 

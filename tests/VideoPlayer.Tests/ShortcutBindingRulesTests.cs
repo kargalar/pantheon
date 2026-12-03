@@ -41,33 +41,69 @@ public sealed class ShortcutBindingRulesTests
         Assert.Equal(ShortcutDefaults.NextFrame, ShortcutBindingRules.FindAction(commaBindings, "Ç"));
     }
 
-    [Fact]
-    public void DefaultsMapRequestedMouseGesturesToPlayerActions()
+    [Theory]
+    [InlineData(0.12)]
+    [InlineData(0.52)]
+    [InlineData(0.92)]
+    public void EachRegionHasTheSameDefaultClickActions(double x)
+    {
+        var preferences = new PlayerPreferences();
+
+        Assert.Equal(ShortcutDefaults.TogglePlayback, Resolve("LeftClick"));
+        Assert.Equal(ShortcutDefaults.CaptureFrame, Resolve("RightClick"));
+        Assert.Equal(ShortcutDefaults.ToggleFullscreen, Resolve("MiddleClick"));
+
+        string? Resolve(string gesture) => MouseBindingRules.FindAction(gesture, x, 0.12, true, preferences.MouseBindings);
+    }
+
+    [Theory]
+    [InlineData(0.12, ShortcutDefaults.SeekLongForward, ShortcutDefaults.SeekLongBackward, MouseBindingDefaults.SpeedUp, MouseBindingDefaults.SpeedDown)]
+    [InlineData(0.34, ShortcutDefaults.SeekLongForward, ShortcutDefaults.SeekLongBackward, ShortcutDefaults.SeekForward, ShortcutDefaults.SeekBackward)]
+    [InlineData(0.65, ShortcutDefaults.SeekLongForward, ShortcutDefaults.SeekLongBackward, ShortcutDefaults.SeekForward, ShortcutDefaults.SeekBackward)]
+    [InlineData(0.92, MouseBindingDefaults.BrightnessUp, MouseBindingDefaults.BrightnessDown, MouseBindingDefaults.VolumeUp, MouseBindingDefaults.VolumeDown)]
+    public void WheelDefaultsUseTheWholeRegion(double x, string shiftUp, string shiftDown, string wheelUp, string wheelDown)
+    {
+        var preferences = new PlayerPreferences();
+
+        Assert.Equal(wheelUp, Resolve("WheelUp"));
+        Assert.Equal(wheelDown, Resolve("WheelDown"));
+        Assert.Equal(shiftUp, Resolve("ShiftWheelUp"));
+        Assert.Equal(shiftDown, Resolve("ShiftWheelDown"));
+        Assert.Equal(ShortcutDefaults.VolumeUp, Resolve("AltWheelUp"));
+        Assert.Equal(ShortcutDefaults.NextFrame, Resolve("CtrlWheelUp"));
+
+        string? Resolve(string gesture) => MouseBindingRules.FindAction(gesture, x, 0.15, true, preferences.MouseBindings);
+    }
+
+    [Theory]
+    [InlineData(0.15, ShortcutDefaults.SeekBackward)]
+    [InlineData(0.5, ShortcutDefaults.SeekBackward)]
+    [InlineData(0.85, ShortcutDefaults.PreviousFrame)]
+    public void BottomCenterWheelDownStepsBackOneFrame(double y, string expected)
     {
         var bindings = MouseBindingDefaults.Create();
 
-        Assert.Equal(ShortcutDefaults.TogglePlayback, bindings[MouseBindingDefaults.GlobalKey("LeftClick")]);
-        Assert.Equal(ShortcutDefaults.CaptureFrame, bindings[MouseBindingDefaults.GlobalKey("RightClick")]);
-        Assert.Equal(ShortcutDefaults.ToggleFullscreen, bindings[MouseBindingDefaults.GlobalKey("MiddleClick")]);
-        Assert.Equal(ShortcutDefaults.SeekForward, bindings[MouseBindingDefaults.CenterKey("WheelUp")]);
-        Assert.Equal(ShortcutDefaults.SeekBackward, bindings[MouseBindingDefaults.CenterKey("WheelDown")]);
-        Assert.Equal(ShortcutDefaults.VolumeUp, bindings[MouseBindingDefaults.GlobalKey("AltWheelUp")]);
-        Assert.Equal(ShortcutDefaults.VolumeDown, bindings[MouseBindingDefaults.GlobalKey("AltWheelDown")]);
+        Assert.Equal(expected, MouseBindingRules.FindAction("WheelDown", 0.5, y, true, bindings));
+        Assert.Equal(ShortcutDefaults.SeekForward, MouseBindingRules.FindAction("WheelUp", 0.5, y, true, bindings));
     }
 
     [Fact]
-    public void MouseRoutingUsesWindowRightClickAndCenteredWheelBeforeRegionMappings()
+    public void RegionAssignmentsOverrideDefaultsAndCanDisableAGesture()
     {
         var bindings = MouseBindingDefaults.Create();
-        bindings["0:WheelUp"] = ShortcutDefaults.SpeedUp;
+        bindings[MouseBindingDefaults.RegionKey(2, "LeftClick")] = ShortcutDefaults.ToggleMute;
+        bindings[MouseBindingDefaults.RegionKey(2, "WheelUp")] = ShortcutDefaults.SpeedUp;
+        bindings[MouseBindingDefaults.RegionKey(2, "RightClick")] = string.Empty;
+        bindings[MouseBindingDefaults.RegionKey(2, "ShiftWheelUp")] = string.Empty;
 
-        Assert.Equal(ShortcutDefaults.CaptureFrame,
-            MouseBindingRules.FindAction("RightClick", 0.02, 0.98, false, "Vertical", 2, bindings));
-        Assert.Equal(ShortcutDefaults.SeekForward,
-            MouseBindingRules.FindAction("WheelUp", 0.5, 0.5, true, "Vertical", 2, bindings));
-        Assert.Equal(ShortcutDefaults.SpeedUp,
-            MouseBindingRules.FindAction("WheelUp", 0.1, 0.5, true, "Vertical", 2, bindings));
-        Assert.Null(MouseBindingRules.FindAction("MiddleClick", 0.5, 0.5, false, "Vertical", 2, bindings));
+        Assert.Equal(ShortcutDefaults.ToggleMute, Resolve("LeftClick"));
+        Assert.Equal(ShortcutDefaults.SpeedUp, Resolve("WheelUp"));
+        Assert.Null(Resolve("RightClick"));
+        Assert.Null(Resolve("ShiftWheelUp"));
+        Assert.Null(MouseBindingRules.FindAction("RightClick", 0.92, 0.15, false, bindings));
+        Assert.Equal(ShortcutDefaults.CaptureFrame, MouseBindingRules.FindAction("RightClick", 0.92, 0.5, true, bindings));
+
+        string? Resolve(string gesture) => MouseBindingRules.FindAction(gesture, 0.92, 0.15, true, bindings);
     }
 
     [Fact]

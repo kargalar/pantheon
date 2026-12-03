@@ -16,11 +16,8 @@ internal sealed class SettingsWindow : Window
     private readonly StackPanel _navigation;
     private readonly ContentControl _pageContent;
     private readonly RightCtrlTap _rightCtrlTap = new();
-    private TextBlock? _shortcutStatus;
+    private KeyboardShortcutPage? _keyboardPage;
     private PlayerPreferences _preferences;
-    private string? _capturingAction;
-    private int? _capturingGestureIndex;
-    private bool _addingGesture;
 
     public SettingsWindow(PlayerPreferences preferences, Action<PlayerPreferences> savePreferences)
     {
@@ -82,7 +79,11 @@ internal sealed class SettingsWindow : Window
         AddHandler(KeyUpEvent, OnKeyUp, RoutingStrategies.Tunnel, handledEventsToo: true);
         AddHandler(PointerPressedEvent, (_, _) => _rightCtrlTap.Cancel(), RoutingStrategies.Tunnel, handledEventsToo: true);
         AddHandler(PointerWheelChangedEvent, (_, _) => _rightCtrlTap.Cancel(), RoutingStrategies.Tunnel, handledEventsToo: true);
-        Deactivated += (_, _) => _rightCtrlTap.Reset();
+        Deactivated += (_, _) =>
+        {
+            _rightCtrlTap.Reset();
+            _keyboardPage?.CancelCapture();
+        };
     }
 
     private Control CreateTitleBar()
@@ -160,13 +161,21 @@ internal sealed class SettingsWindow : Window
     {
         try
         {
-            _capturingAction = null;
+            _keyboardPage = null;
             _pageContent.Content = null;
             foreach (var button in _navigation.Children.OfType<Button>())
             {
                 var selected = Equals(button.Tag, category);
                 button.Background = Brush.Parse(selected ? "#3A2020" : "#181818");
                 button.Foreground = Brush.Parse(selected ? "#FF7770" : "#C9C9C9");
+            }
+
+            if (category == "keyboard")
+            {
+                _keyboardPage = new KeyboardShortcutPage(_preferences.Shortcuts, shortcuts =>
+                    UpdatePreferences(_preferences with { Shortcuts = shortcuts }, applyAppearance: false));
+                _pageContent.Content = _keyboardPage;
+                return;
             }
 
             var layout = new StackPanel { Spacing = 15 };
@@ -177,7 +186,6 @@ internal sealed class SettingsWindow : Window
             if (category == "appearance") BuildAppearancePage(layout);
             else if (category == "playback") BuildPlaybackPage(layout);
             else if (category == "subtitles") BuildSubtitlesPage(layout);
-            else if (category == "keyboard") BuildKeyboardPage(layout);
             else if (category == "mouse") BuildMousePage(layout);
             else if (category == "diagnostics") BuildDiagnosticsPage(layout);
             else BuildScreenshotsPage(layout);
@@ -458,92 +466,8 @@ internal sealed class SettingsWindow : Window
         && value[0] == '#'
         && value.AsSpan(1).IndexOfAnyExcept("0123456789abcdefABCDEF") < 0;
 
-    private void BuildKeyboardPage(StackPanel layout)
-    {
-        layout.Children.Add(Description(UiText.ShortcutEditingHelp));
-        _shortcutStatus = new TextBlock { Foreground = Brush.Parse("#FF7770"), TextWrapping = TextWrapping.Wrap };
-        layout.Children.Add(_shortcutStatus);
-
-        var groups = new (string Title, (string Action, string Label)[] Items)[]
-        {
-            (UiText.Playback, [
-                (ShortcutDefaults.TogglePlayback, UiText.PlayPause),
-                (ShortcutDefaults.SeekBackward, UiText.SeekBackward5Seconds),
-                (ShortcutDefaults.SeekForward, UiText.SeekForward5Seconds),
-                (ShortcutDefaults.SpeedDown, UiText.DecreasePlaybackSpeed),
-                (ShortcutDefaults.SpeedUp, UiText.IncreasePlaybackSpeed),
-                (ShortcutDefaults.SpeedReset, UiText.ResetPlaybackSpeed),
-                (ShortcutDefaults.PreviousFrame, UiText.PreviousFrame),
-                (ShortcutDefaults.NextFrame, UiText.NextFrame),
-                (ShortcutDefaults.PreviousChapter, UiText.PreviousChapter),
-                (ShortcutDefaults.NextChapter, UiText.NextChapter)]),
-            (UiText.Interface, [
-                (ShortcutDefaults.ToggleSettings, UiText.OpenCloseSettings),
-                (ShortcutDefaults.CloseWindow, UiText.CloseWindow)]),
-            (UiText.VideoAndSubtitles, [
-                (ShortcutDefaults.OpenVideo, UiText.OpenVideo),
-            (ShortcutDefaults.AddSubtitle, UiText.AddExternalSubtitle),
-            (ShortcutDefaults.ToggleSubtitles, UiText.ShowHideSubtitles),
-            (ShortcutDefaults.SubtitleDelayEarlier, UiText.MoveSubtitlesEarlier),
-            (ShortcutDefaults.SubtitleDelayLater, UiText.MoveSubtitlesLater),
-                (ShortcutDefaults.SubtitleDelayReset, UiText.ResetSubtitleTiming),
-                (ShortcutDefaults.CaptureFrame, UiText.CaptureAFrameWithoutSubtitles),
-                (ShortcutDefaults.ToggleFullscreen, UiText.ToggleFullscreen)]),
-            (UiText.Audio, [
-                (ShortcutDefaults.VolumeDown, UiText.DecreaseVolume),
-                (ShortcutDefaults.VolumeUp, UiText.IncreaseVolume),
-                (ShortcutDefaults.ToggleMute, UiText.MuteUnmute)])
-        };
-
-        foreach (var group in groups)
-        {
-            layout.Children.Add(SectionTitle(group.Title));
-            foreach (var (action, label) in group.Items)
-                layout.Children.Add(CreateShortcutRow(action, label, _shortcutStatus));
-        }
-    }
-
     private void BuildMousePage(StackPanel layout)
     {
-        layout.Children.Add(Description(UiText.MouseRegionsHelp));
-
-        var orientation = new ComboBox
-        {
-            ItemsSource = new[] { UiText.VerticalSplitLeftRight, UiText.HorizontalSplitTopBottom },
-            SelectedIndex = _preferences.MouseRegionOrientation == "Horizontal" ? 1 : 0,
-            Width = 250,
-            HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Left
-        };
-        var regionCount = new ComboBox
-        {
-            ItemsSource = new[] { UiText.Label2Regions, UiText.Label3Regions },
-            SelectedIndex = _preferences.MouseRegionCount == 3 ? 1 : 0,
-            Width = 150,
-            HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Left
-        };
-
-        layout.Children.Add(SectionTitle(UiText.RegionLayout));
-        var layoutSettings = new StackPanel { Orientation = Avalonia.Layout.Orientation.Horizontal, Spacing = 10 };
-        layoutSettings.Children.Add(orientation);
-        layoutSettings.Children.Add(regionCount);
-        layout.Children.Add(layoutSettings);
-        layout.Children.Add(CreateMouseRegionPreview(_preferences.MouseRegionOrientation, _preferences.MouseRegionCount));
-
-        orientation.SelectionChanged += (_, _) =>
-        {
-            var value = orientation.SelectedIndex == 1 ? "Horizontal" : "Vertical";
-            if (value == _preferences.MouseRegionOrientation) return;
-            UpdatePreferences(_preferences with { MouseRegionOrientation = value }, applyAppearance: false);
-            ShowCategory("mouse");
-        };
-        regionCount.SelectionChanged += (_, _) =>
-        {
-            var value = regionCount.SelectedIndex == 1 ? 3 : 2;
-            if (value == _preferences.MouseRegionCount) return;
-            UpdatePreferences(_preferences with { MouseRegionCount = value }, applyAppearance: false);
-            ShowCategory("mouse");
-        };
-
         var gestureOptions = new (MouseGesture Gesture, string Label)[]
         {
             (MouseGesture.LeftClick, UiText.LeftClick),
@@ -551,78 +475,119 @@ internal sealed class SettingsWindow : Window
             (MouseGesture.MiddleClick, UiText.MiddleClick),
             (MouseGesture.WheelUp, UiText.ScrollUp),
             (MouseGesture.WheelDown, UiText.ScrollDown),
+            (MouseGesture.ShiftWheelUp, UiText.ShiftScrollUp),
+            (MouseGesture.ShiftWheelDown, UiText.ShiftScrollDown),
+            (MouseGesture.CtrlWheelUp, UiText.CtrlScrollUp),
+            (MouseGesture.CtrlWheelDown, UiText.CtrlScrollDown),
             (MouseGesture.AltWheelUp, UiText.AltScrollUp),
             (MouseGesture.AltWheelDown, UiText.AltScrollDown)
         };
         var actionOptions = GetMouseActionOptions();
-        layout.Children.Add(SectionTitle(UiText.GlobalMouseShortcuts));
-        layout.Children.Add(Description(UiText.ScrollingOverTheVideoSeeks5SecondsCtrl));
-        AddMouseBindingSetting(layout, UiText.LeftClickVideo, MouseBindingDefaults.GlobalKey(nameof(MouseGesture.LeftClick)), actionOptions);
-        AddMouseBindingSetting(layout, UiText.RightClickVideo, MouseBindingDefaults.GlobalKey(nameof(MouseGesture.RightClick)), actionOptions);
-        AddMouseBindingSetting(layout, UiText.MiddleClickVideo, MouseBindingDefaults.GlobalKey(nameof(MouseGesture.MiddleClick)), actionOptions);
-        AddMouseBindingSetting(layout, UiText.ScrollUpOverVideo, MouseBindingDefaults.GlobalKey(nameof(MouseGesture.WheelUp)), actionOptions);
-        AddMouseBindingSetting(layout, UiText.ScrollDownOverVideo, MouseBindingDefaults.GlobalKey(nameof(MouseGesture.WheelDown)), actionOptions);
-        AddMouseBindingSetting(layout, UiText.CtrlScrollUpNextFrame, MouseBindingDefaults.GlobalKey(nameof(MouseGesture.CtrlWheelUp)), actionOptions);
-        AddMouseBindingSetting(layout, UiText.CtrlScrollDownPreviousFrame, MouseBindingDefaults.GlobalKey(nameof(MouseGesture.CtrlWheelDown)), actionOptions);
-        AddMouseBindingSetting(layout, UiText.ShiftScrollUpSeekForward30Seconds, MouseBindingDefaults.GlobalKey(nameof(MouseGesture.ShiftWheelUp)), actionOptions);
-        AddMouseBindingSetting(layout, UiText.ShiftScrollDownSeekBackward30Seconds, MouseBindingDefaults.GlobalKey(nameof(MouseGesture.ShiftWheelDown)), actionOptions);
-        AddMouseBindingSetting(layout, UiText.AltScrollUpVideo, MouseBindingDefaults.GlobalKey(nameof(MouseGesture.AltWheelUp)), actionOptions);
-        AddMouseBindingSetting(layout, UiText.AltScrollDownVideo, MouseBindingDefaults.GlobalKey(nameof(MouseGesture.AltWheelDown)), actionOptions);
-        AddMouseBindingSetting(layout, UiText.ScrollUpInTheCenterRegion, MouseBindingDefaults.CenterKey(nameof(MouseGesture.WheelUp)), actionOptions);
-        AddMouseBindingSetting(layout, UiText.ScrollDownInTheCenterRegion, MouseBindingDefaults.CenterKey(nameof(MouseGesture.WheelDown)), actionOptions);
-        layout.Children.Add(SectionTitle(UiText.AdditionalGesturesByRegion));
-        for (var zone = 0; zone < _preferences.MouseRegionCount; zone++)
+        var gestures = new ComboBox
         {
-            layout.Children.Add(SectionTitle(GetZoneTitle(zone, _preferences.MouseRegionCount, _preferences.MouseRegionOrientation)));
-            foreach (var (gesture, label) in gestureOptions)
-            {
-                var bindingKey = $"{zone}:{gesture}";
-                _preferences.MouseBindings.TryGetValue(bindingKey, out var selectedAction);
-                var choices = actionOptions.Select(option => new ComboBoxItem { Content = option.Label, Tag = option.Action }).ToArray();
-                var combo = new ComboBox
-                {
-                    ItemsSource = choices,
-                    SelectedItem = choices.FirstOrDefault(item => Equals(item.Tag, selectedAction)) ?? choices[0],
-                    MinWidth = 210
-                };
-                combo.SelectionChanged += (_, _) =>
-                {
-                    if (combo.SelectedItem is not ComboBoxItem { Tag: string action }) return;
-                    var bindings = new Dictionary<string, string>(_preferences.MouseBindings, StringComparer.Ordinal);
-                    if (action.Length == 0) bindings[bindingKey] = string.Empty;
-                    else bindings[bindingKey] = action;
-                    UpdatePreferences(_preferences with { MouseBindings = bindings }, applyAppearance: false);
-                };
+            ItemsSource = gestureOptions.Select(option => option.Label).ToArray(),
+            SelectedIndex = Array.FindIndex(gestureOptions, option => option.Gesture == MouseGesture.WheelDown),
+            MinWidth = 210
+        };
+        AutomationProperties.SetName(gestures, UiText.MouseGesture);
+        layout.Children.Add(CreateMouseSettingRow(UiText.MouseGesture, gestures));
+        layout.Children.Add(Description(UiText.MouseRegionsHelp));
 
-                var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
-                row.Children.Add(new TextBlock
-                {
-                    Text = label,
-                    Foreground = Brush.Parse("#EAEAEA"),
-                    VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center
-                });
-                row.Children.Add(combo);
-                Grid.SetColumn(combo, 1);
-                layout.Children.Add(new Border
-                {
-                    Padding = new Thickness(12, 8),
-                    Background = Brush.Parse("#181818"),
-                    BorderBrush = Brush.Parse("#2D2D2D"),
-                    BorderThickness = new Thickness(1),
-                    CornerRadius = new CornerRadius(10),
-                    Child = row
-                });
+        string[] cellTitles =
+        [
+            UiText.TopLeftRegion, UiText.TopRegion, UiText.TopRightRegion,
+            UiText.LeftRegion, UiText.CenterRegion, UiText.RightRegion,
+            UiText.BottomLeftRegion, UiText.BottomRegion, UiText.BottomRightRegion
+        ];
+        var grid = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("*,*,*"),
+            RowDefinitions = new RowDefinitions("*,*,*"),
+            ColumnSpacing = 6,
+            RowSpacing = 6
+        };
+        var cells = new (Button Button, TextBlock Action)[cellTitles.Length];
+        var regionEditor = new ContentControl();
+        var sharedEditor = new ContentControl();
+        var selectedCell = MouseRegionRules.BottomCenter;
+        for (var cell = 0; cell < cells.Length; cell++)
+        {
+            var action = Description(string.Empty);
+            action.FontSize = 12;
+            var labels = new StackPanel { Spacing = 3 };
+            labels.Children.Add(SectionTitle(cellTitles[cell]));
+            labels.Children.Add(action);
+            var button = new Button
+            {
+                Content = labels,
+                Padding = new Thickness(10, 6),
+                MinHeight = 62,
+                CornerRadius = new CornerRadius(8),
+                BorderThickness = new Thickness(1),
+                HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Stretch,
+                VerticalAlignment = Avalonia.Layout.VerticalAlignment.Stretch,
+                HorizontalContentAlignment = Avalonia.Layout.HorizontalAlignment.Stretch
+            };
+            var cellIndex = cell;
+            button.Click += (_, _) =>
+            {
+                selectedCell = cellIndex;
+                UpdateCells();
+                ShowRegionEditor();
+            };
+            Grid.SetColumn(button, cell % MouseRegionRules.GridSize);
+            Grid.SetRow(button, cell / MouseRegionRules.GridSize);
+            grid.Children.Add(button);
+            cells[cell] = (button, action);
+        }
+
+        layout.Children.Add(grid);
+        layout.Children.Add(regionEditor);
+        layout.Children.Add(sharedEditor);
+        layout.Children.Add(Description(UiText.MouseGestureScopeHelp));
+        ShowGesture();
+        gestures.SelectionChanged += (_, _) => ShowGesture();
+
+        string CurrentGesture() => gestureOptions[gestures.SelectedIndex].Gesture.ToString();
+
+        string ActionLabel(string? action) =>
+            actionOptions.FirstOrDefault(option => option.Action == action).Label ?? UiText.Unassigned;
+
+        void UpdateCells()
+        {
+            for (var cell = 0; cell < cells.Length; cell++)
+            {
+                var (button, action) = cells[cell];
+                action.Text = ActionLabel(MouseBindingRules.GetAction(CurrentGesture(), cell, _preferences.MouseBindings));
+                button.Background = Brush.Parse(cell == selectedCell ? "#3A2020" : "#181818");
+                button.BorderBrush = Brush.Parse(cell == selectedCell ? "#E0645E" : "#383838");
+                AutomationProperties.SetName(button, $"{cellTitles[cell]}, {action.Text}");
             }
         }
 
-        layout.Children.Add(new TextBlock
+        void ShowRegionEditor()
         {
-            Text = UiText.MouseGestureScopeHelp,
-            TextWrapping = TextWrapping.Wrap,
-            Foreground = Brush.Parse("#A6A6A6"),
-            MaxWidth = 540,
-            Margin = new Thickness(0, 5, 0, 0)
-        });
+            var gesture = CurrentGesture();
+            var defaultAction = MouseBindingRules.GetDefaultAction(gesture, selectedCell, _preferences.MouseBindings);
+            regionEditor.Content = CreateMouseBindingSetting(cellTitles[selectedCell],
+                MouseBindingDefaults.RegionKey(selectedCell, gesture), actionOptions, UpdateCells,
+                UiText.Format(UiText.DefaultMouseActionFormat, ActionLabel(defaultAction)));
+        }
+
+        void ShowGesture()
+        {
+            if (gestures.SelectedIndex < 0) return;
+            UpdateCells();
+            ShowRegionEditor();
+            var sharedSetting = CreateMouseBindingSetting(UiText.SharedMouseShortcut,
+                MouseBindingDefaults.GlobalKey(CurrentGesture()), actionOptions, () =>
+                {
+                    UpdateCells();
+                    ShowRegionEditor();
+                });
+            ToolTip.SetTip(sharedSetting, UiText.SharedMouseShortcutsHelp);
+            sharedEditor.Content = sharedSetting;
+        }
     }
 
     private void BuildScreenshotsPage(StackPanel layout)
@@ -743,56 +708,6 @@ internal sealed class SettingsWindow : Window
         layout.Children.Add(openFolder);
     }
 
-    private static Border CreateMouseRegionPreview(string orientation, int count)
-    {
-        var preview = new Grid { Height = 82, ColumnSpacing = 7, RowSpacing = 7 };
-        if (orientation == "Horizontal")
-        {
-            preview.RowDefinitions = new RowDefinitions(string.Join(',', Enumerable.Repeat("*", count)));
-            preview.ColumnDefinitions = new ColumnDefinitions("*");
-        }
-        else
-        {
-            preview.ColumnDefinitions = new ColumnDefinitions(string.Join(',', Enumerable.Repeat("*", count)));
-            preview.RowDefinitions = new RowDefinitions("*");
-        }
-
-        for (var index = 0; index < count; index++)
-        {
-            var zone = new Border
-            {
-                Background = Brush.Parse(index % 2 == 0 ? "#222222" : "#1B1B1B"),
-                BorderBrush = Brush.Parse("#383838"),
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(10),
-                Child = new TextBlock
-                {
-                    Text = GetZoneTitle(index, count, orientation),
-                    Foreground = Brush.Parse("#D9D9D9"),
-                    HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Center,
-                    VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center
-                }
-            };
-            preview.Children.Add(zone);
-            if (orientation == "Horizontal") Grid.SetRow(zone, index);
-            else Grid.SetColumn(zone, index);
-        }
-
-        return new Border
-        {
-            Background = Brush.Parse("#090909"),
-            BorderBrush = Brush.Parse("#2D2D2D"),
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(12),
-            Padding = new Thickness(8),
-            Child = preview
-        };
-    }
-
-    private static string GetZoneTitle(int zone, int count, string orientation) => orientation == "Horizontal"
-        ? zone == 0 ? UiText.TopRegion : zone == count - 1 ? UiText.BottomRegion : UiText.CenterRegion
-        : zone == 0 ? UiText.LeftRegion : zone == count - 1 ? UiText.RightRegion : UiText.CenterRegion;
-
     private string CurrentScreenshotDirectory() => string.IsNullOrWhiteSpace(_preferences.ScreenshotDirectory)
         ? AppStoragePaths.ScreenshotDirectory
         : _preferences.ScreenshotDirectory;
@@ -807,6 +722,8 @@ internal sealed class SettingsWindow : Window
         (ShortcutDefaults.SeekLongForward, UiText.SeekForward30Seconds),
         (ShortcutDefaults.SpeedDown, UiText.DecreaseSpeed),
         (ShortcutDefaults.SpeedUp, UiText.IncreaseSpeed),
+        (MouseBindingDefaults.SpeedDown, UiText.MouseSpeedDown),
+        (MouseBindingDefaults.SpeedUp, UiText.MouseSpeedUp),
         (ShortcutDefaults.SpeedReset, UiText.ResetSpeed),
         (ShortcutDefaults.ToggleSubtitles, UiText.ShowHideSubtitles),
         (ShortcutDefaults.SubtitleDelayEarlier, UiText.MoveSubtitlesEarlier),
@@ -818,28 +735,42 @@ internal sealed class SettingsWindow : Window
         (ShortcutDefaults.AddSubtitle, UiText.AddExternalSubtitle),
         (ShortcutDefaults.VolumeDown, UiText.DecreaseVolume),
         (ShortcutDefaults.VolumeUp, UiText.IncreaseVolume),
+        (MouseBindingDefaults.VolumeDown, UiText.MouseVolumeDown),
+        (MouseBindingDefaults.VolumeUp, UiText.MouseVolumeUp),
+        (MouseBindingDefaults.BrightnessDown, UiText.MouseBrightnessDown),
+        (MouseBindingDefaults.BrightnessUp, UiText.MouseBrightnessUp),
+        (ShortcutDefaults.PreviousFrame, UiText.PreviousFrame),
+        (ShortcutDefaults.NextFrame, UiText.NextFrame),
         (ShortcutDefaults.ToggleMute, UiText.MuteUnmute)
     ];
 
-    private void AddMouseBindingSetting(StackPanel layout, string label, string bindingKey,
-        (string Action, string Label)[] actionOptions)
+    private Border CreateMouseBindingSetting(string label, string bindingKey,
+        (string Action, string Label)[] actionOptions, Action bindingChanged, string? defaultLabel = null)
     {
         _preferences.MouseBindings.TryGetValue(bindingKey, out var selectedAction);
-        var choices = actionOptions.Select(option => new ComboBoxItem { Content = option.Label, Tag = option.Action }).ToArray();
+        var choices = actionOptions.Select(option => new ComboBoxItem { Content = option.Label, Tag = option.Action }).ToList();
+        if (defaultLabel is not null) choices.Insert(0, new ComboBoxItem { Content = defaultLabel });
         var combo = new ComboBox
         {
             ItemsSource = choices,
             SelectedItem = choices.FirstOrDefault(item => Equals(item.Tag, selectedAction)) ?? choices[0],
             MinWidth = 210
         };
+        AutomationProperties.SetName(combo, label);
         combo.SelectionChanged += (_, _) =>
         {
-            if (combo.SelectedItem is not ComboBoxItem { Tag: string action }) return;
+            if (combo.SelectedItem is not ComboBoxItem choice) return;
             var bindings = new Dictionary<string, string>(_preferences.MouseBindings, StringComparer.Ordinal);
-            if (action.Length == 0) bindings[bindingKey] = string.Empty;
-            else bindings[bindingKey] = action;
+            if (choice.Tag is string action) bindings[bindingKey] = action;
+            else bindings.Remove(bindingKey);
             UpdatePreferences(_preferences with { MouseBindings = bindings }, applyAppearance: false);
+            bindingChanged();
         };
+        return CreateMouseSettingRow(label, combo);
+    }
+
+    private static Border CreateMouseSettingRow(string label, ComboBox combo)
+    {
         var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Margin = new Thickness(0, 0, 0, 2) };
         row.Children.Add(new TextBlock
         {
@@ -849,69 +780,9 @@ internal sealed class SettingsWindow : Window
         });
         row.Children.Add(combo);
         Grid.SetColumn(combo, 1);
-        layout.Children.Add(new Border
-        {
-            Padding = new Thickness(12, 8),
-            Background = Brush.Parse("#181818"),
-            BorderBrush = Brush.Parse("#2D2D2D"),
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(10),
-            Child = row
-        });
-    }
-
-    private Control CreateShortcutRow(string action, string label, TextBlock? status)
-    {
-        var bindings = ShortcutBindingRules.Parse(_preferences.Shortcuts[action]);
-        var bindingButtons = new WrapPanel
-        {
-            Orientation = Avalonia.Layout.Orientation.Horizontal,
-            HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Right
-        };
-        for (var index = 0; index < bindings.Count; index++)
-        {
-            var bindingIndex = index;
-            var binding = new StackPanel
-            {
-                Orientation = Avalonia.Layout.Orientation.Horizontal,
-                Spacing = 5,
-                Margin = new Thickness(0, 0, 5, 4)
-            };
-            var gestureButton = CreateButton(FormatShortcutDisplay(bindings[index]));
-            gestureButton.MinWidth = 60;
-            gestureButton.HorizontalContentAlignment = Avalonia.Layout.HorizontalAlignment.Center;
-            gestureButton.Click += (_, _) => BeginShortcutCapture(action, bindingIndex, false, gestureButton, status);
-            binding.Children.Add(gestureButton);
-            bindingButtons.Children.Add(binding);
-            if (bindings.Count <= 1) continue;
-            var remove = CreateButton("×");
-            remove.Width = 34;
-            ToolTip.SetTip(remove, UiText.RemoveThisShortcut);
-            remove.Click += (_, _) => RemoveShortcut(action, bindingIndex);
-            binding.Children.Add(remove);
-        }
-        var add = CreateButton("+");
-        add.MinWidth = 38;
-        add.Margin = new Thickness(0, 0, 0, 4);
-        add.HorizontalContentAlignment = Avalonia.Layout.HorizontalAlignment.Center;
-        ToolTip.SetTip(add, UiText.AddAnotherShortcutToThisAction);
-        add.Click += (_, _) => BeginShortcutCapture(action, bindings.Count, true, add, status);
-        bindingButtons.Children.Add(add);
-
-        var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,2*"), Margin = new Thickness(0, 0, 0, 2) };
-        row.Children.Add(new TextBlock
-        {
-            Text = label,
-            TextWrapping = TextWrapping.Wrap,
-            Margin = new Thickness(0, 0, 8, 4),
-            Foreground = Brush.Parse("#EAEAEA"),
-            VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center
-        });
-        row.Children.Add(bindingButtons);
-        Grid.SetColumn(bindingButtons, 1);
         return new Border
         {
-            Padding = new Thickness(12, 9),
+            Padding = new Thickness(12, 8),
             Background = Brush.Parse("#181818"),
             BorderBrush = Brush.Parse("#2D2D2D"),
             BorderThickness = new Thickness(1),
@@ -937,74 +808,16 @@ internal sealed class SettingsWindow : Window
 
     private bool HandleShortcut(ShortcutGesture gesture)
     {
-        var gestureString = gesture.ToString();
-        if (_capturingAction is null)
-        {
-            if (ShortcutBindingRules.FindAction(_preferences.Shortcuts, gestureString) != ShortcutDefaults.ToggleSettings)
-                return false;
-            Close();
-            return true;
-        }
+        if (_keyboardPage?.TryCapture(gesture) == true) return true;
+        if (_keyboardPage is not null && (_keyboardPage.IsSearchFocused || gesture is { Key: "Tab", Modifiers: KeyModifiers.None }))
+            return false;
 
-        var action = _capturingAction;
-        _capturingAction = null;
-        if (ShortcutBindingRules.IsAssignedToAnotherAction(_preferences.Shortcuts, action, gestureString))
-        {
-            ShowCategory("keyboard");
-            if (_shortcutStatus is not null)
-                _shortcutStatus.Text = UiText.Format(UiText.ShortcutAssignedElsewhereFormat, gesture);
-            return true;
-        }
+        if (ShortcutBindingRules.FindAction(_preferences.Shortcuts, gesture.ToString()) != ShortcutDefaults.ToggleSettings)
+            return false;
 
-        var actionBindings = ShortcutBindingRules.Parse(_preferences.Shortcuts[action]).ToList();
-        if (actionBindings.Select((existing, index) => (existing, index)).Any(binding =>
-            ShortcutGesture.TryParse(binding.existing, out var existingGesture) && existingGesture == gesture
-            && (_addingGesture || binding.index != _capturingGestureIndex)))
-        {
-            ShowCategory("keyboard");
-            if (_shortcutStatus is not null) _shortcutStatus.Text = UiText.Format(UiText.ShortcutAlreadyAssignedFormat, gesture);
-            return true;
-        }
-        if (_addingGesture) actionBindings.Add(gestureString);
-        else if (_capturingGestureIndex is { } replaceIndex && replaceIndex < actionBindings.Count)
-            actionBindings[replaceIndex] = gestureString;
-        var shortcuts = new Dictionary<string, string>(_preferences.Shortcuts, StringComparer.Ordinal)
-        {
-            [action] = ShortcutBindingRules.Format(actionBindings)
-        };
-        _capturingGestureIndex = null;
-        _addingGesture = false;
-        UpdatePreferences(_preferences with { Shortcuts = shortcuts }, applyAppearance: false);
-        ShowCategory("keyboard");
+        Close();
         return true;
     }
-
-    private void BeginShortcutCapture(string action, int index, bool add, Button button, TextBlock? status)
-    {
-        _capturingAction = action;
-        _capturingGestureIndex = index;
-        _addingGesture = add;
-        if (status is not null)
-            status.Text = UiText.ShortcutCaptureHelp;
-        button.Content = UiText.WaitingForAKey;
-        button.Focus();
-    }
-
-    private void RemoveShortcut(string action, int index)
-    {
-        var bindings = ShortcutBindingRules.Parse(_preferences.Shortcuts[action]).ToList();
-        if (index < 0 || index >= bindings.Count || bindings.Count <= 1) return;
-        bindings.RemoveAt(index);
-        var shortcuts = new Dictionary<string, string>(_preferences.Shortcuts, StringComparer.Ordinal)
-        {
-            [action] = ShortcutBindingRules.Format(bindings)
-        };
-        UpdatePreferences(_preferences with { Shortcuts = shortcuts }, applyAppearance: false);
-        ShowCategory("keyboard");
-    }
-
-    private static string FormatShortcutDisplay(string value) =>
-        ShortcutGesture.TryParse(value, out var gesture) ? gesture.ToString() : value;
 
     private void AddSliderSetting(StackPanel parent, string title, double value, double minimum, double maximum,
         Action<double> onValueChanged, Func<double, string>? format = null)

@@ -26,23 +26,28 @@ This adds Pantheon and its format-specific icons to the Windows app list without
 
 - Press `O` to open a video, or drag a video onto the window
 - Drag a video onto the window to open it
-- Videos in the opened video's folder are automatically queued by filename; move the pointer to the right edge to view and reorder them
-- Use **Queue** to pin the queue panel. Click a queued video to play it immediately; the other queued videos keep their order. Drag queued videos to reorder them, or press × on a row to remove it.
+- Videos in the opened video's folder are automatically queued by filename. Use the queue button in the title bar to view and reorder them.
+- Open the queue from the title bar and use the pin button to dock it beside the video. Use **Add videos** or drop video files onto the panel to add them. If no video is open, the first added video starts playing.
+- Search by filename or folder. To play a queued video, double-click it, press Enter on its row, or choose **Play selected**.
+- Use the arrow buttons or Alt+↑ / Alt+↓ to move the selected video in the queue. Clear the search to reorder by dragging. Use × on a row or Delete on the selected row to remove it.
 - Reopening a video resumes its last saved position and subtitle delay
+- Playback speed carries over when you move through the playback queue. Opening a new video or playlist, or replaying a finished video, starts at 1×.
+- A language you pick from the audio menu carries through the playback queue. Pantheon uses the usual audio selection when an episode lacks that language and looks for your language again in the next episode. Audio selections saved for individual videos take priority.
 - Drag `.srt`, `.ass`, `.ssa`, `.vtt`, `.sub`, or `.idx` onto the open video to attach it
-- A subtitle with the same filename as the video is loaded automatically from that video’s folder
+- Pantheon can load a same-named subtitle from the video’s folder when the video has no embedded subtitle in your preferred language.
 - **Space**: play/pause; **Left / Right**: seek 5 seconds; **numpad + / −**: adjust playback speed
 - **Up / Down**: increase/decrease volume
 - **Enter**: fullscreen; **C**: toggle subtitles; **M**: mute/unmute
 - **Comma / Period**: step one frame backward/forward; frame stepping pauses playback
 - **Z / X**: adjust subtitle delay by 0.1 seconds earlier/later; **Ctrl+Shift+Backspace**: reset it
 - **Tab**: open/close settings; **"** (the key below Esc) or **S**: save a source-frame PNG without subtitles
-- **Mouse**: left click video to play/pause; right click the app window to save a frame; middle click video to toggle fullscreen; wheel in the center of the video to seek 5 seconds; **Alt + wheel** to adjust volume
-- Assign multiple keyboard shortcuts to an action in Settings > Keyboard. Mouse defaults and region bindings are editable in Settings > Mouse.
+- **Mouse**. The video is divided into a 3×3 grid. Left click plays or pauses, middle click toggles fullscreen, and right click saves a frame in any region.
+- **Mouse wheel**. Scroll over the left column to change speed by 0.20×, the center column to seek 5 seconds, or the right column to change volume by 10 percentage points. Scrolling down in the bottom-center cell steps back one frame. Hold **Shift** while scrolling over the right column to change the brightness of supported monitors by 10 percentage points.
+- Assign multiple keyboard shortcuts to an action in Settings > Keyboard. In Settings > Mouse, choose a gesture and click a cell to edit its action.
 - Use the volume slider to adjust playback volume
 - Drag the timeline to seek continuously. Playback pauses during the gesture and resumes on release if it was playing. While holding the timeline, pull upward to reveal a frame preview above the bar; move left or right to choose another frame. Preview images are temporary and are removed after use.
 
-Use **Settings** to customize appearance, playback, keyboard shortcuts, mouse zones, and screenshots. In Settings > Screenshots, choose **Original (PNG, lossless)** or **Optimized (high-quality JPEG)**. Original is selected by default. Screenshots are saved in a subfolder named after the video inside the selected folder; by default, that folder is `Pictures\Pantheon`. Mouse actions can be mapped separately for up to three vertical or horizontal video regions. The top and bottom control bars can hide until the pointer reaches a window edge; toggle this in Appearance or by right-clicking either bar. Settings are saved under `%APPDATA%\LumaPlayer\settings.json` to preserve existing user preferences.
+Use **Settings** to customize appearance, playback, keyboard shortcuts, mouse zones, and screenshots. In Settings > Screenshots, choose **Original (PNG, lossless)** or **Optimized (high-quality JPEG)**. Original is selected by default. Screenshots are saved in a subfolder named after the video inside the selected folder; by default, that folder is `Pictures\Pantheon`. The top and bottom control bars can hide until the pointer reaches a window edge and you can toggle this in Appearance or by right-clicking either bar. Settings are saved under `%APPDATA%\LumaPlayer\settings.json` to preserve existing user preferences.
 
 Playback positions, subtitle selections and per-video subtitle delays are saved under `%APPDATA%\LumaPlayer\playback.json`.
 
@@ -50,7 +55,7 @@ Playback positions, subtitle selections and per-video subtitle delays are saved 
 
 For incorrect Turkish characters, choose **Settings > Subtitles > Subtitle character encoding > Turkish (Windows-1254)**. Encoding changes reload external subtitles. A synchronized copy with incorrectly decoded text can be repaired using its original subtitle while preserving its synchronized timestamps and manual delay.
 
-Settings > **Subtitles** controls automatic internet discovery, synchronization and the search language (English by default). Opening a video searches the OpenSubtitles repository and downloads a matching subtitle. Local files and matching embedded tracks do not suppress the online search. A subtitle previously downloaded for the same video/language can be reused from the application's download cache, preserving its saved manual delay. An explicitly saved subtitle-off choice is respected. Online matching prefers the video's OpenSubtitles hash, then checks the title, year and episode metadata. Episode matching understands `S02E03` and `2x03`; another season or episode is rejected. Ambiguous multi-episode files and multi-file download packages are left for manual selection.
+Settings > **Subtitles** controls automatic internet discovery, synchronization and the search language (English by default). When a video opens, Pantheon checks the embedded subtitle language tags and, when the language is unspecified, the track titles. For example, it recognizes `tr`, `tur` and `Türkçe` as Turkish. If an embedded track matches the selected language, Pantheon selects it and skips automatic external subtitle loading, search and synchronization. It remembers manual selections and subtitle-off choices for each video. When no embedded track matches, Pantheon can load a local subtitle, search OpenSubtitles and reuse a download for the same video and language with its saved manual delay. Online matching prefers the video's OpenSubtitles hash, then checks the title, year and episode metadata. Episode matching understands `S02E03` and `2x03`. Ambiguous multi-episode files and multi-file download packages are left for manual selection.
 
 Create an [OpenSubtitles account and API key](https://opensubtitles.tawk.help/article/getting-started), then enter the key in Settings > **Subtitles**. No account password is stored. The key is stored in this computer's `settings.json`; alternatively, set `PANTHEON_OPENSUBTITLES_API_KEY` in the environment. Downloads are subject to the provider's quota. Errors and missing configuration appear in the CC popup and its tooltip, without interrupting playback. Download requests do not send the API key to the file host.
 
@@ -83,7 +88,7 @@ To verify the actual Avalonia player flow on Windows with an isolated profile:
 dotnet run --project .\tools\SubtitleAutomationCheck -- .\tests\VideoPlayer.Tests\TestData .\artifacts\subtitle-ui-check
 ```
 
-This checks automatic repository search/download for both films and episodes through controlled HTTP responses, including when a local subtitle is already loaded or a matching Turkish embedded track exists. It also checks real speech synchronization, reopening/manual-delay persistence, download cache reuse, continued playback, and cancellation during manual timing changes, episode switching and audio switching. The cancellation checks use a deliberately slow local worker. These controlled repository checks do not claim a live authenticated OpenSubtitles download.
+This checks automatic repository search and download for both films and episodes through controlled HTTP responses, plus the precedence of a matching Turkish embedded track over local files, online search and automatic synchronization. It also checks real speech synchronization, reopening/manual-delay persistence, download cache reuse, continued playback, and cancellation during manual timing changes, episode switching and audio switching. The cancellation checks use a deliberately slow local worker.
 
 The check also routes pointer presses, movement and scrolling through the subtitle popup and verifies that clicking the main window still dismisses it. Append a video path and an external subtitle path to additionally verify synchronization of those files with an isolated profile; the original files are preserved.
 

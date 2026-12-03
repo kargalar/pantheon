@@ -12,6 +12,7 @@ public sealed partial class MainWindow
     private readonly SubtitleFileCache _subtitleCache = new(Path.Combine(AppStoragePaths.DataDirectory, "Subtitles"));
     private CancellationTokenSource? _subtitleAutomationCancellation;
     private bool _subtitleAutomationStarted;
+    private bool _hasPreferredEmbeddedSubtitle;
     private bool _onlineSubtitleSearchPending;
     private bool _subtitleMediaReady;
     private string? _secondarySubtitlePath;
@@ -124,6 +125,7 @@ public sealed partial class MainWindow
                     FindSubtitleButton.IsEnabled = true;
                     SynchronizeSubtitleButton.IsEnabled = true;
                     _trackMetadataRefreshGate.MarkPendingForFallback();
+                    UpdatePlaybackStatus();
                 }
                 catch (MpvException) { /* The next load can replace the file before this UI callback runs. */ }
             });
@@ -162,10 +164,93 @@ public sealed partial class MainWindow
 
     private void TryStartSubtitleAutomation()
     {
-        if (_subtitleAutomationStarted || !_subtitleMediaReady || !_hasAppliedTrackPreferences || _pendingResume is not null) return;
+        if (_subtitleAutomationStarted || _hasPreferredEmbeddedSubtitle || !_subtitleMediaReady
+            || !_hasAppliedTrackPreferences || _pendingResume is not null) return;
         _subtitleAutomationStarted = true;
         if (!_onlineSubtitleSearchPending && (!_preferences.AutoSynchronizeSubtitles || _selectedExternalSubtitlePath is null)) return;
         _ = RunSubtitleAutomationAsync(findOnline: _onlineSubtitleSearchPending, synchronize: _preferences.AutoSynchronizeSubtitles);
+    }
+
+    private void ApplyPrimarySubtitleSelection(IReadOnlyList<MediaTrackOption> tracks)
+    {
+        var embedded = tracks.Where(track => !track.IsExternal
+                && MediaTrackLanguageRules.Matches(_preferences.SubtitleSearchLanguage, track.Language, track.Title))
+            .OrderBy(track => track.IsForced)
+            .ThenByDescending(track => track.IsDefault)
+            .ThenByDescending(track => track.IsSelected)
+            .FirstOrDefault();
+        _hasPreferredEmbeddedSubtitle = embedded is not null;
+        if (_hasPreferredEmbeddedSubtitle) CancelSubtitleAutomation();
+
+        if (_selectedExternalSubtitlePath is not null) return;
+        var savedPath = _pendingSubtitlePath;
+        _pendingSubtitlePath = null;
+        var replaceSavedSubtitle = embedded is not null && savedPath is not null
+            && (_subtitlePathIsAutomatic ?? IsLegacyAutomaticSubtitle(savedPath));
+        if (!replaceSavedSubtitle && savedPath is not null)
+        {
+            AddSubtitle(savedPath, SubtitlesVisible, isAutomatic: true);
+            if (PathsEqual(_selectedExternalSubtitlePath, savedPath))
+            {
+                CancelSubtitleAutomation();
+                return;
+            }
+        }
+
+        if (_selectedSubtitleTrackId == 0)
+        {
+            Player.SetPropertyString("sid", "no");
+            CancelSubtitleAutomation();
+            return;
+        }
+        if (_selectedSubtitleTrackId is { } savedId && tracks.Any(track => !track.IsExternal && track.Id == savedId))
+        {
+            Player.SetProperty("sid", (long)savedId);
+            CancelSubtitleAutomation();
+            return;
+        }
+        _selectedSubtitleTrackId = null;
+
+        if (embedded is not null)
+        {
+            if (!embedded.IsSelected) Player.SetProperty("sid", (long)embedded.Id);
+            if (replaceSavedSubtitle && _pendingResume is { } progress)
+                _pendingResume = progress with { SubtitleDelaySeconds = 0 };
+            return;
+        }
+
+        if (_currentVideo is { } videoPath && MediaPathRules.FindMatchingSubtitleBesideVideo(videoPath) is { } localPath)
+        {
+            AddSubtitle(localPath, _subtitlesVisible ?? true, isAutomatic: true);
+            if (PathsEqual(_selectedExternalSubtitlePath, localPath))
+            {
+                _subtitlePathIsAutomatic = true;
+                ShowStatusNotification($"Klasördeki '{Path.GetFileName(localPath)}' altyazısı ile eşleşti");
+                return;
+            }
+        }
+
+        ApplyPreferredTrack(tracks, _preferences.PreferredSubtitleLanguage, _preferences.PreferredSubtitleTrackIndex, "sid");
+    }
+
+    private bool IsLegacyAutomaticSubtitle(string savedPath)
+    {
+        if (_currentVideo is not { } videoPath) return false;
+        try
+        {
+            var source = _subtitleCache.FindSynchronizationSource(savedPath) ?? savedPath;
+            if (Path.GetDirectoryName(videoPath) is { } videoDirectory
+                && PathsEqual(Path.GetDirectoryName(source), videoDirectory)
+                && MediaPathRules.FindMatchingSubtitle(videoPath, [source]) is not null) return true;
+
+            return SubtitleAutomationOptions.Languages.Any(language =>
+                PathsEqual(source, _subtitleCache.DownloadPath(videoPath, language.Code)));
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            AppLogger.Error("Saved subtitle source could not be checked", exception);
+            return false;
+        }
     }
 
     private async Task RunSubtitleAutomationAsync(bool findOnline, bool synchronize, bool isManual = false)
@@ -207,8 +292,9 @@ public sealed partial class MainWindow
                     subtitlePath = online.Path;
                     if (!online.FromCache && FindLoadedSubtitleId(subtitlePath) is { } loadedId)
                         Player.SubReload(loadedId).Invoke();
-                    AddSubtitle(subtitlePath, showInPlayer: isManual || preferences.SubtitlesVisible, isAutomatic: true);
+                    AddSubtitle(subtitlePath, showInPlayer: isManual || SubtitlesVisible, isAutomatic: true);
                     if (!PathsEqual(_selectedExternalSubtitlePath, subtitlePath)) return;
+                    _subtitlePathIsAutomatic = !isManual;
                     SaveAutomaticSubtitleSelection();
                     SetSubtitleAutomationStatus(online.FromCache ? UiText.LoadedAPreviouslyDownloadedOnlineSubtitle
                         : UiText.SubtitleDownloadedFromOpenSubtitlesAndLoaded);
@@ -295,7 +381,7 @@ public sealed partial class MainWindow
         if (!isCurrent() || !PathsEqual(_selectedExternalSubtitlePath, subtitlePath)) return;
         if (FindLoadedSubtitleId(result.Path) is { } loadedSyncedId)
             Player.SubReload(loadedSyncedId).Invoke();
-        AddSubtitle(result.Path, preferences.SubtitlesVisible, isAutomatic: true);
+        AddSubtitle(result.Path, SubtitlesVisible, isAutomatic: true);
         if (!PathsEqual(_selectedExternalSubtitlePath, result.Path)) return;
         SaveAutomaticSubtitleSelection();
         var syncMsg = result.FromCache
@@ -479,9 +565,9 @@ public sealed partial class MainWindow
     private void SaveSecondarySubtitleSelection()
     {
         if (ReadCurrentSubtitleTrackId(secondary: true) is not null)
-            SavePreferences(_preferences with { SubtitlesVisible = true });
+            _subtitlesVisible = true;
         else if (ReadCurrentSubtitleTrackId(secondary: false) is null)
-            SavePreferences(_preferences with { SubtitlesVisible = false });
+            _subtitlesVisible = false;
         UpdateSubtitlePresentation();
         UpdateSubtitleDelayTooltip();
         SaveCurrentProgress(force: true);
@@ -490,7 +576,7 @@ public sealed partial class MainWindow
     private string BuildActiveSubtitleSummary()
     {
         if (_currentVideo is null) return "Video açık değil";
-        if (!_preferences.SubtitlesVisible) return "Altyazı gizli";
+        if (!SubtitlesVisible) return "Altyazı gizli";
         var labels = new List<string>();
         if (SubtitleTrackList.SelectedItem is ListBoxItem { Tag: MediaTrackOption primary })
             labels.Add($"1. {(_selectedExternalSubtitlePath is { } externalPath ? Path.GetFileName(externalPath) : primary.Label)}");
@@ -524,8 +610,8 @@ public sealed partial class MainWindow
             ActiveSubtitleSummaryLabel.Text = BuildActiveSubtitleSummary();
         if (ToggleSubtitlesVisibilityButton is not null)
         {
-            ToggleSubtitlesVisibilityButton.Content = _preferences.SubtitlesVisible ? "Altyazı: Açık" : "Altyazı: Gizli";
-            ToggleSubtitlesVisibilityButton.Foreground = _preferences.SubtitlesVisible
+            ToggleSubtitlesVisibilityButton.Content = SubtitlesVisible ? "Altyazı: Açık" : "Altyazı: Gizli";
+            ToggleSubtitlesVisibilityButton.Foreground = SubtitlesVisible
                 ? Brush.Parse("#00BC7D")
                 : Brush.Parse("#A7A7A7");
         }

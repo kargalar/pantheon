@@ -144,7 +144,7 @@ public sealed partial class MainWindow
 
     private SubtitlePresentation? GetSubtitlePresentation(bool secondary)
     {
-        if (!_subtitleMediaReady || !_preferences.SubtitlesVisible || !(_appliedInteractive || _appliedHideTurkish)
+        if (!_subtitleMediaReady || !SubtitlesVisible || !(_appliedInteractive || _appliedHideTurkish)
             || ReadCurrentSubtitleTrackId(secondary) is not { } id) return null;
 
         var codec = ReadCurrentSubtitleProperty(secondary, "codec", "");
@@ -180,7 +180,7 @@ public sealed partial class MainWindow
 
     private void ApplySubtitleVisibility()
     {
-        var visible = _preferences.SubtitlesVisible;
+        var visible = SubtitlesVisible;
         try
         {
             if (_subtitleOverlays.Length == 0)

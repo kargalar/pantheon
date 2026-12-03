@@ -41,9 +41,13 @@ internal static partial class Program
             AutoHideHeader = false,
             SubtitleSearchLanguage = "tr",
             OpenSubtitlesApiKey = "fixture-key",
-            Muted = true
+            Muted = true,
+            PlaybackSpeed = 1.5
         };
         new PlayerPreferencesStore(Path.Combine(profile, "settings.json")).Save(preferences);
+        var resumedVideo = Path.Combine(fixtures, "speech.mkv");
+        new PlaybackProgressStore(Path.Combine(profile, "playback.json"))
+            .Save(resumedVideo, new PlaybackProgress(15, PlaybackSpeed: 1.5));
         return AppBuilder.Configure<App>().UsePlatformDetect().WithInterFont()
             .With(new Win32PlatformOptions { RenderingMode = [Win32RenderingMode.AngleEgl, Win32RenderingMode.Software] })
             .AfterSetup(builder =>
@@ -63,6 +67,10 @@ internal static partial class Program
                         initialWindow?.Close();
                         await Task.Yield();
                         VerifyPopupPointerRouting(window);
+                        await VerifyPlaybackSpeedAsync(window, resumedVideo, Path.Combine(fixtures, "chapters.mkv"),
+                            Path.Combine(fixtures, "multitrack.mkv"), preferences);
+                        await VerifyQueueAudioLanguageAsync(window, fixtures, output, preferences);
+                        await VerifyTrackHistoryAsync(window, fixtures, output, preferences);
                         await VerifyDualSubtitlesAsync(window, fixtures, output, preferences);
                         await VerifyAsync(window, fixtures, output, profile, preferences, repository);
                         if (args.Length == 4)
@@ -84,6 +92,148 @@ internal static partial class Program
                     lifetime.Shutdown(exitCode);
                 };
             }).StartWithClassicDesktopLifetime(args);
+    }
+
+    private static async Task VerifyPlaybackSpeedAsync(MainWindow window, string resumedVideo, string nextVideo,
+        string lastVideo, PlayerPreferences preferences)
+    {
+        var player = window.FindControl<ToneMappedVideoView>("VideoSurface")!.MpvContext;
+        var speedLabel = window.FindControl<TextBlock>("SpeedLabel")!;
+        Require(player.GetProperty<double>("speed") == 1 && speedLabel.Text == "1.00×",
+            "The player must ignore the previously saved global speed at startup.");
+        Invoke(window, "SavePreferences", preferences with { AutoFindSubtitles = false });
+
+        Invoke(window, "OpenVideosFromAnotherInstance", (object)new[] { resumedVideo, nextVideo, lastVideo });
+        await WaitUntilAsync(() => player.GetProperty<string>("path") == resumedVideo
+            && player.GetProperty<double>("time-pos") >= 15);
+        Require(player.GetProperty<double>("speed") == 1 && speedLabel.Text == "1.00×",
+            "Resuming a video must restore its position at 1× speed.");
+        Invoke(window, "SetPlaybackSpeed", 1.5);
+        Require(player.GetProperty<double>("speed") == 1.5 && speedLabel.Text == "1.50×",
+            "Changing speed must take effect during playback.");
+
+        Invoke(window, "PlayNextQueuedVideo");
+        await WaitUntilAsync(() => player.GetProperty<string>("path") == nextVideo);
+        Require(player.GetProperty<double>("speed") == 1.5 && speedLabel.Text == "1.50×",
+            "Skipping to the next queued video must keep the selected speed.");
+
+        await WaitUntilAsync(() => player.GetProperty<string>("path") == lastVideo);
+        Require(player.GetProperty<double>("speed") == 1.5 && speedLabel.Text == "1.50×",
+            "Automatically advancing the queue must keep the selected speed.");
+
+        Open(window, nextVideo);
+        await WaitUntilAsync(() => player.GetProperty<string>("path") == nextVideo);
+        Require(player.GetProperty<double>("speed") == 1 && speedLabel.Text == "1.00×",
+            "Opening another video must reset playback speed to 1×.");
+        Console.WriteLine("PASS: opening a video starts at 1× and queue transitions retain the selected speed.");
+    }
+
+    private static async Task VerifyQueueAudioLanguageAsync(MainWindow window, string fixtures, string output, PlayerPreferences preferences)
+    {
+        var directory = Directory.CreateDirectory(Path.Combine(output, $"queue-audio-{Guid.NewGuid():N}")).FullName;
+        var source = Path.Combine(fixtures, "multitrack.mkv");
+        var first = Path.Combine(directory, "First.mkv");
+        var withoutTurkish = Path.Combine(directory, "Without Turkish.mkv");
+        var reordered = Path.Combine(directory, "Reordered.mkv");
+        var remembered = Path.Combine(directory, "Remembered.mkv");
+        var standalone = Path.Combine(directory, "Standalone.mkv");
+        File.Copy(source, first);
+        File.Copy(Path.Combine(fixtures, "speech.mkv"), withoutTurkish);
+        File.Copy(source, remembered);
+        File.Copy(source, standalone);
+
+        var remux = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "SubtitleTools", "ffmpeg.exe"))
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardError = true
+        };
+        foreach (var arg in new[] { "-v", "error", "-i", source, "-map", "0:v:0", "-map", "0:a:1", "-map", "0:a:0",
+            "-c", "copy", "-metadata:s:a:0", "language=tr-TR", "-disposition:a:0", "0", "-disposition:a:1", "default", reordered })
+            remux.ArgumentList.Add(arg);
+        using var ffmpeg = Process.Start(remux)!;
+        var error = ffmpeg.StandardError.ReadToEndAsync();
+        await ffmpeg.WaitForExitAsync();
+        Require(ffmpeg.ExitCode == 0, await error);
+
+        var player = window.FindControl<ToneMappedVideoView>("VideoSurface")!.MpvContext;
+        var audio = window.FindControl<ListBox>("AudioTrackList")!;
+        var history = (PlaybackProgressStore)typeof(MainWindow).GetField("_playbackProgressStore",
+            BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window)!;
+        history.Save(remembered, new PlaybackProgress(0, AudioTrackId: 1));
+        Invoke(window, "SavePreferences", preferences with { AutoFindSubtitles = false, AutoSynchronizeSubtitles = false });
+
+        Invoke(window, "OpenVideosFromAnotherInstance", (object)new[] { first, withoutTurkish, reordered, remembered });
+        await WaitUntilAsync(() => player.GetProperty<string>("path") == first && audio.IsEnabled && audio.SelectedIndex == 1);
+        player.SetProperty("pause", true);
+        audio.SelectedIndex = 2;
+        await WaitUntilAsync(() => player.GetProperty<string>("current-tracks/audio/lang") == "tur");
+
+        Invoke(window, "PlayNextQueuedVideo");
+        await WaitUntilAsync(() => player.GetProperty<string>("path") == withoutTurkish && audio.IsEnabled);
+        Require(player.GetProperty<int>("aid") == 2, "An episode without Turkish must use the normal audio fallback.");
+        player.Seek(player.GetProperty<double>("duration") - 0.5, SeekOption.Absolute | SeekOption.Exact).Invoke();
+        await WaitUntilAsync(() => player.GetProperty<string>("path") == reordered && audio.IsEnabled);
+        Require(player.GetProperty<int>("aid") == 1 && player.GetProperty<string>("current-tracks/audio/lang") == "tr-TR",
+            "Autoplay must restore the queue language even after a fallback episode and a track ID change.");
+
+        Invoke(window, "PlayQueuedVideo", 0);
+        await WaitUntilAsync(() => player.GetProperty<string>("path") == remembered && audio.IsEnabled);
+        Require(player.GetProperty<int>("aid") == 1, "The video's saved English track must take precedence over the queue language.");
+
+        Open(window, standalone);
+        await WaitUntilAsync(() => player.GetProperty<string>("path") == standalone && audio.IsEnabled);
+        Require(player.GetProperty<int>("aid") == 1, "Opening a fresh video must use its usual audio selection.");
+        Console.WriteLine("PASS: queued videos carry the selected audio language across missing languages and mismatched track IDs, with per-file choices taking precedence.");
+    }
+
+    private static async Task VerifyTrackHistoryAsync(MainWindow window, string fixtures, string output, PlayerPreferences preferences)
+    {
+        var directory = Directory.CreateDirectory(Path.Combine(output, $"track-history-{Guid.NewGuid():N}")).FullName;
+        var first = Path.Combine(Directory.CreateDirectory(Path.Combine(directory, "first")).FullName, "First.mkv");
+        var second = Path.Combine(Directory.CreateDirectory(Path.Combine(directory, "second")).FullName, "Second.mkv");
+        var fixture = Path.Combine(fixtures, "multitrack.mkv");
+        File.Copy(fixture, first);
+        File.Copy(fixture, second);
+        var player = window.FindControl<ToneMappedVideoView>("VideoSurface")!.MpvContext;
+        var audio = window.FindControl<ListBox>("AudioTrackList")!;
+        var subtitles = window.FindControl<ListBox>("SubtitleTrackList")!;
+        Invoke(window, "SavePreferences", preferences with
+        {
+            AutoFindSubtitles = false, AutoSynchronizeSubtitles = false, SubtitleSearchLanguage = "en"
+        });
+
+        Open(window, first);
+        await WaitUntilAsync(() => player.GetProperty<string>("path") == first && audio.IsEnabled && audio.SelectedIndex == 1
+            && subtitles.Items.Count == 3);
+        player.SetProperty("pause", true);
+        audio.SelectedIndex = 2;
+        subtitles.SelectedIndex = 2;
+        Invoke(window, "ToggleSubtitles");
+        await WaitUntilAsync(() => player.GetProperty<int>("aid") == 2 && player.GetProperty<int>("sid") == 2
+            && !player.GetProperty<bool>("sub-visibility"));
+
+        Open(window, second);
+        await WaitUntilAsync(() => player.GetProperty<string>("path") == second && audio.IsEnabled && audio.SelectedIndex == 1
+            && player.GetProperty<bool>("sub-visibility"));
+        player.SetProperty("pause", true);
+        audio.SelectedIndex = 0;
+        subtitles.SelectedIndex = 0;
+
+        Open(window, first);
+        await WaitUntilAsync(() => player.GetProperty<string>("path") == first
+            && audio.SelectedIndex == 2 && subtitles.SelectedIndex == 2 && !player.GetProperty<bool>("sub-visibility"));
+        var duration = player.GetProperty<double>("duration");
+        player.Seek(duration - 0.5, SeekOption.Absolute | SeekOption.Exact).Invoke();
+        await WaitUntilAsync(() => !window.FindControl<Slider>("SeekSlider")!.IsEnabled);
+
+        Open(window, second);
+        await WaitUntilAsync(() => player.GetProperty<string>("path") == second
+            && audio.SelectedIndex == 0 && subtitles.SelectedIndex == 0 && !player.GetProperty<bool>("sub-visibility"));
+        Open(window, first);
+        await WaitUntilAsync(() => player.GetProperty<string>("path") == first
+            && audio.SelectedIndex == 2 && subtitles.SelectedIndex == 2 && !player.GetProperty<bool>("sub-visibility"));
+        Console.WriteLine("PASS: per-file audio, embedded subtitles, off selections and visibility survive switching files and finishing playback.");
     }
 
     private static async Task VerifyDualSubtitlesAsync(MainWindow window, string fixtures, string output, PlayerPreferences preferences)
@@ -108,7 +258,8 @@ internal static partial class Program
         var settings = vocabulary.Settings;
         Invoke(window, "SavePreferences", preferences with { AutoFindSubtitles = false, AutoSynchronizeSubtitles = false });
         Open(window, video);
-        await WaitUntilAsync(() => (bool)typeof(MainWindow).GetField("_hasAppliedTrackPreferences", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window)!);
+        await WaitUntilAsync(() => player.GetProperty<string>("path") == video
+            && (bool)typeof(MainWindow).GetField("_hasAppliedTrackPreferences", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window)!);
         Invoke(window, "AddSubtitle", english, true, false);
         Invoke(window, "AddSecondarySubtitle", turkish, false);
         await WaitUntilAsync(() => player.GetProperty<string>("sub-text") == "Hello"
@@ -143,13 +294,15 @@ internal static partial class Program
             "Interactive overlays must replace the two native text tracks.");
 
         Open(window, other);
-        await WaitUntilAsync(() => player.GetProperty<string>("path") == other && secondaryList.SelectedIndex == 0
+        await WaitUntilAsync(() => player.GetProperty<string>("path") == other && primaryList.IsEnabled && secondaryList.SelectedIndex == 0
             && primaryList.Items.Count == 3);
+        player.SetProperty("pause", true);
         primaryList.SelectedIndex = 1;
-        await WaitUntilAsync(() => secondaryList.Items.Count == 2);
+        await WaitUntilAsync(() => secondaryList.Items.Count == 2
+            && secondaryList.Items[1] is ListBoxItem { Content: string label } && label.Contains("tur", StringComparison.Ordinal));
         secondaryList.SelectedIndex = 1;
-        Require(player.GetProperty<int>("current-tracks/sub/id") != player.GetProperty<int>("current-tracks/sub2/id"),
-            "The CC menu must allow two distinct embedded tracks to be selected.");
+        await WaitUntilAsync(() => player.GetProperty<int>("current-tracks/sub/id")
+            != player.GetProperty<int>("current-tracks/sub2/id"));
         Open(window, video);
         await WaitUntilAsync(() => player.GetProperty<string>("sub-text") == "Hello"
             && player.GetProperty<string>("secondary-sub-text") == "Merhaba" && secondaryList.SelectedIndex == 1);
@@ -321,25 +474,49 @@ internal static partial class Program
         await WaitUntilAsync(() => !WorkerDirectoryExists(profile));
         Require(player.GetProperty<int>("aid") == 1, "Audio selection must remain under user control.");
 
-        Invoke(window, "SavePreferences", preferences with { AutoSynchronizeSubtitles = false });
+        Invoke(window, "SavePreferences", slowPreferences);
         var embedded = Path.Combine(mediaDirectory, "Embedded.Show.S02E03.mkv");
         File.Copy(Path.Combine(fixtures, "multitrack.mkv"), embedded);
+        var embeddedSidecar = Path.ChangeExtension(embedded, ".srt");
+        await File.WriteAllTextAsync(embeddedSidecar, localContent);
+        var searchesBeforeEmbedded = repository.SearchCount;
+        var history = (PlaybackProgressStore)typeof(MainWindow).GetField("_playbackProgressStore",
+            BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window)!;
+        history.Save(embedded, new PlaybackProgress(0, SubtitleDelaySeconds: 1, SubtitlePath: embeddedSidecar));
         Open(window, embedded);
-        await WaitUntilAsync(() => SelectedExternalSubtitle(player) == cache.DownloadPath(embedded, "tr"));
-        Require(repository.DownloadCount == 3, "A matching Turkish embedded track must not suppress online discovery.");
-        Require(File.ReadAllText(SelectedExternalSubtitle(player)).Contains("REMOTE_EMBEDDED", StringComparison.Ordinal), "The downloaded subtitle must replace the embedded choice.");
-        Console.WriteLine("PASS: embedded Turkish subtitles do not suppress repository search and download.");
+        var subtitleList = window.FindControl<ListBox>("SubtitleTrackList")!;
+        await WaitUntilAsync(() => player.GetProperty<string>("path") == embedded && subtitleList.IsEnabled
+            && player.GetProperty<string>("current-tracks/sub/lang") == "tur");
+        Require(subtitleList.Items.Count == 3 && SelectedExternalSubtitle(player).Length == 0
+            && player.GetProperty<double>("sub-delay") == 0,
+            "A matching embedded subtitle must take precedence over the previously loaded sidecar and its delay.");
+        Invoke(window, "TryStartSubtitleAutomation");
+        Require(repository.SearchCount == searchesBeforeEmbedded && repository.DownloadCount == 2
+            && !WorkerDirectoryExists(profile), "A matching embedded subtitle must skip repository searches and synchronization.");
 
+        Invoke(window, "AddSubtitle", embeddedSidecar, true, false);
+        var otherEmbedded = Path.Combine(mediaDirectory, "Other.Embedded.mkv");
+        File.Copy(embedded, otherEmbedded);
+        Open(window, otherEmbedded);
+        await WaitUntilAsync(() => player.GetProperty<string>("path") == otherEmbedded && subtitleList.IsEnabled);
+        Open(window, embedded);
+        await WaitUntilAsync(() => player.GetProperty<string>("path") == embedded && subtitleList.IsEnabled
+            && SelectedExternalSubtitle(player) == embeddedSidecar);
+        Require(repository.SearchCount == searchesBeforeEmbedded && !WorkerDirectoryExists(profile),
+            "A manually saved choice must be restored without starting external subtitle automation.");
+        Console.WriteLine("PASS: embedded Turkish subtitles skip sidecar loading, online discovery, and sync while respecting manual selections.");
+
+        Invoke(window, "SavePreferences", preferences with { AutoSynchronizeSubtitles = false });
         var movie = Path.Combine(mediaDirectory, "Example.Film.2020.mkv");
         File.Copy(Path.Combine(fixtures, "speech.mkv"), movie);
         Open(window, movie);
         await WaitUntilAsync(() => SelectedExternalSubtitle(player) == cache.DownloadPath(movie, "tr"));
-        Require(repository.DownloadCount == 4, "Movie playback must request the movie subtitle.");
+        Require(repository.DownloadCount == 3, "Movie playback must request the movie subtitle.");
         Require(File.ReadAllText(SelectedExternalSubtitle(player)).Contains("REMOTE_MOVIE", StringComparison.Ordinal), "The repository result must belong to the film.");
         Console.WriteLine("PASS: automatic repository download also works for films.");
         repository.RefreshMovieSubtitle();
         await (Task)Invoke(window, "RunSubtitleAutomationAsync", true, false, true)!;
-        Require(repository.DownloadCount == 5 && status.Text == UiText.SubtitleDownloadedFromOpenSubtitlesAndLoaded,
+        Require(repository.DownloadCount == 4 && status.Text == UiText.SubtitleDownloadedFromOpenSubtitlesAndLoaded,
             "An explicit repository lookup must refresh the downloaded subtitle.");
         player.SetProperty("pause", true);
         player.Seek(6.0, SeekOption.Absolute | SeekOption.Exact).Invoke();
@@ -358,6 +535,7 @@ internal static partial class Program
         for (var index = 0; index < count; index++)
         {
             if (player.GetProperty<string>($"track-list/{index}/type") != "sub"
+                || !player.GetProperty<bool>($"track-list/{index}/external")
                 || !player.GetProperty<bool>($"track-list/{index}/selected")) continue;
             return player.GetProperty<string>($"track-list/{index}/external-filename") ?? "";
         }
@@ -401,6 +579,7 @@ internal static partial class Program
     {
         private readonly Dictionary<int, string> _subtitles;
         public string FirstEpisodeSubtitle { get; }
+        public int SearchCount { get; private set; }
         public int DownloadCount { get; private set; }
         public void RefreshMovieSubtitle() => _subtitles[5000] = _subtitles[5000].Replace("REMOTE_MOVIE", "REMOTE_MOVIE_REFRESH");
 
@@ -424,6 +603,7 @@ internal static partial class Program
             var uri = request.RequestUri!;
             if (uri.AbsolutePath == "/api/v1/subtitles")
             {
+                SearchCount++;
                 Require(request.Headers.GetValues("Api-Key").Single() == "fixture-key", "The fixture API key should reach only the repository.");
                 var query = uri.Query.TrimStart('?').Split('&').Select(pair => pair.Split('=', 2))
                     .ToDictionary(pair => pair[0], pair => WebUtility.UrlDecode(pair[1]));

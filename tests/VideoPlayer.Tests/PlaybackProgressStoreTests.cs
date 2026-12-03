@@ -7,6 +7,35 @@ namespace VideoPlayer.Tests;
 
 public sealed class PlaybackProgressStoreTests
 {
+    [Fact]
+    public async Task CompletedPlaybackPreservesEachFilesTrackSelections()
+    {
+        var directory = Directory.CreateTempSubdirectory("pantheon-track-history-");
+        try
+        {
+            var storePath = Path.Combine(directory.FullName, "playback.json");
+            var firstVideo = Path.Combine(directory.FullName, "first.mkv");
+            var secondVideo = Path.Combine(directory.FullName, "second.mkv");
+            var store = new PlaybackProgressStore(storePath);
+            var first = new PlaybackProgress(120, SubtitleTrackId: 2, AudioTrackId: 1, SubtitlesVisible: false);
+            var second = new PlaybackProgress(123, SubtitleTrackId: 0, AudioTrackId: 0, SubtitlesVisible: false);
+
+            await store.ScheduleSave(firstVideo, first with { AudioTrackId = 2, SubtitlesVisible = true });
+            await store.ScheduleSave(firstVideo, first with { SubtitlesVisible = true });
+            await store.ScheduleSave(firstVideo, first);
+            await store.ScheduleSave(secondVideo, second);
+            var savedFirst = new PlaybackProgressStore(storePath).Get(firstVideo);
+            Assert.Equal(first, savedFirst);
+            await store.ScheduleSave(firstVideo, Assert.IsType<PlaybackProgress>(savedFirst.ForCompletedPlayback()));
+
+            var reopened = new PlaybackProgressStore(storePath);
+            Assert.Equal(first with { PositionSeconds = 0 }, reopened.Get(firstVideo));
+            Assert.Equal(second, reopened.Get(secondVideo));
+            Assert.Null(new PlaybackProgress(120).ForCompletedPlayback());
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -80,8 +109,11 @@ public sealed class PlaybackProgressStoreTests
         }
     }
 
-    [Fact]
-    public void SaveAndLoad_PreservePlaybackSpeedSubtitlePathAndDelay()
+    [Theory]
+    [InlineData(null)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SaveAndLoad_PreservePlaybackSpeedSubtitlePathAndDelay(bool? subtitlePathIsAutomatic)
     {
         var directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
         var storePath = Path.Combine(directory, "playback.json");
@@ -89,7 +121,8 @@ public sealed class PlaybackProgressStoreTests
         var subtitlePath = Path.Combine(directory, "episode.custom.srt");
         try
         {
-            var expected = new PlaybackProgress(812.5, -0.3, 1.75, subtitlePath);
+            var expected = new PlaybackProgress(812.5, -0.3, 1.75, subtitlePath,
+                SubtitlePathIsAutomatic: subtitlePathIsAutomatic);
             new PlaybackProgressStore(storePath).Save(videoPath, expected);
 
             var loaded = new PlaybackProgressStore(storePath).Get(videoPath);

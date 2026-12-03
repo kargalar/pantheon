@@ -55,8 +55,7 @@ public sealed record PlayerPreferences
     public Dictionary<string, string> Shortcuts { get; init; } = ShortcutDefaults.Create();
     public string? ScreenshotDirectory { get; init; }
     public string ScreenshotSaveMode { get; init; } = ScreenshotSaveModeRules.Original;
-    public string MouseRegionOrientation { get; init; } = "Vertical";
-    public int MouseRegionCount { get; init; } = 2;
+    public int MouseBindingsVersion { get; init; } = MouseBindingDefaults.CurrentVersion;
     public Dictionary<string, string> MouseBindings { get; init; } = MouseBindingDefaults.Create();
 }
 
@@ -232,79 +231,6 @@ public static class ShortcutDefaults
     };
 }
 
-public static class MouseBindingDefaults
-{
-    public const string GlobalPrefix = "Global:";
-    public const string CenterPrefix = "Center:";
-
-    public static string GlobalKey(string gesture) => $"{GlobalPrefix}{gesture}";
-    public static string CenterKey(string gesture) => $"{CenterPrefix}{gesture}";
-
-    public static Dictionary<string, string> Create() => new(StringComparer.Ordinal)
-    {
-        [GlobalKey("LeftClick")] = ShortcutDefaults.TogglePlayback,
-        [GlobalKey("RightClick")] = ShortcutDefaults.CaptureFrame,
-        [GlobalKey("MiddleClick")] = ShortcutDefaults.ToggleFullscreen,
-        [GlobalKey("WheelUp")] = ShortcutDefaults.SeekForward,
-        [GlobalKey("WheelDown")] = ShortcutDefaults.SeekBackward,
-        [GlobalKey("CtrlWheelUp")] = ShortcutDefaults.NextFrame,
-        [GlobalKey("CtrlWheelDown")] = ShortcutDefaults.PreviousFrame,
-        [GlobalKey("ShiftWheelUp")] = ShortcutDefaults.SeekLongForward,
-        [GlobalKey("ShiftWheelDown")] = ShortcutDefaults.SeekLongBackward,
-        [GlobalKey("AltWheelUp")] = ShortcutDefaults.VolumeUp,
-        [GlobalKey("AltWheelDown")] = ShortcutDefaults.VolumeDown,
-        [CenterKey("WheelUp")] = ShortcutDefaults.SeekForward,
-        [CenterKey("WheelDown")] = ShortcutDefaults.SeekBackward
-    };
-}
-
-public static class MouseBindingRules
-{
-    public static string? FindAction(string gesture, double relativeX, double relativeY, bool insideVideo,
-        string orientation, int regionCount, IReadOnlyDictionary<string, string> bindings)
-    {
-        if (gesture is "WheelUp" or "WheelDown")
-        {
-            var defaultWheelAction = gesture == "WheelUp" ? ShortcutDefaults.SeekForward : ShortcutDefaults.SeekBackward;
-            if (insideVideo && relativeX is >= 0.4 and <= 0.6 && relativeY is >= 0.4 and <= 0.6
-                && bindings.TryGetValue(MouseBindingDefaults.CenterKey(gesture), out var wheelCenterAction)
-                && !string.IsNullOrWhiteSpace(wheelCenterAction)
-                && (!string.Equals(wheelCenterAction, defaultWheelAction, StringComparison.Ordinal)
-                    || !bindings.ContainsKey(MouseBindingDefaults.GlobalKey(gesture))))
-                return wheelCenterAction;
-
-            if (insideVideo)
-            {
-                var wheelPosition = orientation == "Horizontal" ? relativeY : relativeX;
-                var wheelRegion = MouseRegionRules.GetRegionIndex(wheelPosition, regionCount);
-                if (bindings.TryGetValue($"{wheelRegion}:{gesture}", out var wheelRegionAction)
-                    && !string.IsNullOrWhiteSpace(wheelRegionAction))
-                    return wheelRegionAction;
-            }
-
-            return bindings.TryGetValue(MouseBindingDefaults.GlobalKey(gesture), out var wheelAction)
-                && !string.IsNullOrWhiteSpace(wheelAction)
-                    ? wheelAction
-                    : null;
-        }
-
-        if (gesture is "RightClick" or "AltWheelUp" or "AltWheelDown"
-            && bindings.TryGetValue(MouseBindingDefaults.GlobalKey(gesture), out var windowAction)
-            && !string.IsNullOrWhiteSpace(windowAction))
-            return windowAction;
-        if (!insideVideo) return null;
-        if (bindings.TryGetValue(MouseBindingDefaults.GlobalKey(gesture), out var globalAction)
-            && !string.IsNullOrWhiteSpace(globalAction))
-            return globalAction;
-
-        var position = orientation == "Horizontal" ? relativeY : relativeX;
-        var region = MouseRegionRules.GetRegionIndex(position, regionCount);
-        return bindings.TryGetValue($"{region}:{gesture}", out var regionAction) && !string.IsNullOrWhiteSpace(regionAction)
-            ? regionAction
-            : null;
-    }
-}
-
 public static class ShortcutBindingRules
 {
     public static IReadOnlyList<string> Parse(string? value)
@@ -402,6 +328,19 @@ public sealed class PlayerPreferencesStore(string settingsPath)
                         ? preferences.AutoHideBottom : legacyValue
                 };
             }
+            var hasMouseVersion = root.TryGetProperty(nameof(PlayerPreferences.MouseBindingsVersion), out _);
+            if (!hasMouseVersion || preferences.MouseBindingsVersion < MouseBindingDefaults.CurrentVersion)
+            {
+                var stripCount = root.TryGetProperty("MouseRegionCount", out var count)
+                    && count.ValueKind == JsonValueKind.Number && count.TryGetInt32(out var value) && value == 2 ? 2 : 3;
+                var horizontal = root.TryGetProperty("MouseRegionOrientation", out var orientation)
+                    && orientation.ValueKind == JsonValueKind.String && orientation.GetString() == "Horizontal";
+                preferences = preferences with
+                {
+                    MouseBindingsVersion = MouseBindingDefaults.CurrentVersion,
+                    MouseBindings = MouseBindingDefaults.MigrateToGrid(preferences.MouseBindings, stripCount, horizontal, !hasMouseVersion)
+                };
+            }
             return NormalizeShortcuts(preferences);
         }
         catch (Exception exception) when (exception is JsonException or IOException or UnauthorizedAccessException)
@@ -490,9 +429,7 @@ public sealed class PlayerPreferencesStore(string settingsPath)
                 ? Math.Clamp(preferences.PlaybackSpeedStep, 0.05, 1.0) : 0.10,
             SubtitleDelayStep = double.IsFinite(preferences.SubtitleDelayStep)
                 ? Math.Clamp(preferences.SubtitleDelayStep, 0.05, 1.0) : 0.10,
-            MouseBindings = MergeMouseBindingDefaults(preferences.MouseBindings),
-            MouseRegionOrientation = preferences.MouseRegionOrientation == "Horizontal" ? "Horizontal" : "Vertical",
-            MouseRegionCount = preferences.MouseRegionCount == 3 ? 3 : 2
+            MouseBindings = MergeMouseBindingDefaults(preferences.MouseBindings)
         };
     }
 

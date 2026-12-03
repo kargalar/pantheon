@@ -49,8 +49,6 @@ public sealed class PlayerPreferencesStoreTests
             SubtitleDelayStep = 0.25,
             ScreenshotDirectory = "C:\\Captures",
             ScreenshotSaveMode = ScreenshotSaveModeRules.Optimized,
-            MouseRegionOrientation = "Horizontal",
-            MouseRegionCount = 3,
             MouseBindings = new Dictionary<string, string> { ["2:WheelUp"] = ShortcutDefaults.SpeedUp }
         };
 
@@ -84,8 +82,7 @@ public sealed class PlayerPreferencesStoreTests
         Assert.Equal(preferences.Shortcuts.OrderBy(pair => pair.Key), loaded.Shortcuts.OrderBy(pair => pair.Key));
         Assert.Equal(preferences.ScreenshotDirectory, loaded.ScreenshotDirectory);
         Assert.Equal(preferences.ScreenshotSaveMode, loaded.ScreenshotSaveMode);
-        Assert.Equal(preferences.MouseRegionOrientation, loaded.MouseRegionOrientation);
-        Assert.Equal(preferences.MouseRegionCount, loaded.MouseRegionCount);
+        Assert.Equal(preferences.MouseBindingsVersion, loaded.MouseBindingsVersion);
         Assert.Equal(ShortcutDefaults.SpeedUp, loaded.MouseBindings["2:WheelUp"]);
         Assert.Equal(ShortcutDefaults.TogglePlayback, loaded.MouseBindings[MouseBindingDefaults.GlobalKey("LeftClick")]);
         Assert.False(File.Exists(path + ".tmp"));
@@ -178,7 +175,7 @@ public sealed class PlayerPreferencesStoreTests
     {
         var path = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"), "settings.json");
         var store = new PlayerPreferencesStore(path);
-        var bindingKey = MouseBindingDefaults.GlobalKey("LeftClick");
+        var bindingKey = MouseBindingDefaults.RegionKey(5, "ShiftWheelUp");
         var bindings = MouseBindingDefaults.Create();
         bindings[bindingKey] = string.Empty;
 
@@ -187,8 +184,80 @@ public sealed class PlayerPreferencesStoreTests
         var loaded = store.Load();
         Assert.Equal(string.Empty, loaded.MouseBindings[bindingKey]);
         Assert.Null(MouseBindingRules.FindAction(
-            "LeftClick", 0.5, 0.5, insideVideo: true,
-            orientation: "Vertical", regionCount: 2, bindings: loaded.MouseBindings));
+            "ShiftWheelUp", 0.9, 0.5, insideVideo: true, bindings: loaded.MouseBindings));
+        Directory.Delete(Path.GetDirectoryName(path)!, recursive: true);
+    }
+
+    [Fact]
+    public void Load_UpdatesTheLegacySideBySideLayoutAndKeepsCustomMouseBindings()
+    {
+        var path = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"), "settings.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, """
+            {
+              "MouseRegionCount": 2,
+              "MouseRegionOrientation": "Vertical",
+              "MouseBindings": {
+                "1:RightClick": "ToggleMute",
+                "Center:WheelUp": "NextFrame",
+                "Center:WheelDown": "SeekBackward",
+                "Global:WheelDown": "SeekBackward",
+                "Global:ShiftWheelUp": "TogglePlayback"
+              }
+            }
+            """);
+        var store = new PlayerPreferencesStore(path);
+
+        var loaded = store.Load();
+
+        Assert.Equal(ShortcutDefaults.ToggleMute, Resolve("RightClick", 0.9));
+        Assert.Equal(ShortcutDefaults.NextFrame, Resolve("WheelUp", 0.6));
+        Assert.Equal(MouseBindingDefaults.VolumeDown, Resolve("WheelDown", 0.9));
+        Assert.Equal(ShortcutDefaults.TogglePlayback, Resolve("ShiftWheelUp", 0.9));
+        Assert.Equal(MouseBindingDefaults.BrightnessDown, Resolve("ShiftWheelDown", 0.9));
+        Assert.DoesNotContain("Center:WheelUp", loaded.MouseBindings.Keys);
+
+        store.Save(loaded);
+        var reloaded = store.Load();
+        Assert.Equal(loaded.MouseBindingsVersion, reloaded.MouseBindingsVersion);
+        Assert.Equal(loaded.MouseBindings, reloaded.MouseBindings);
+        Directory.Delete(Path.GetDirectoryName(path)!, recursive: true);
+
+        string? Resolve(string gesture, double x) => MouseBindingRules.FindAction(gesture, x, 0.2, true, loaded.MouseBindings);
+    }
+
+    [Theory]
+    [InlineData("Vertical", 3, 7, 0)]
+    [InlineData("Horizontal", 3, 7, 3)]
+    [InlineData("Horizontal", 2, 7, 1)]
+    public void Load_ExpandsVersionOneStripsIntoGridCells(string orientation, int stripCount, int customCell, int otherCell)
+    {
+        var path = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"), "settings.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var customStrip = orientation == "Horizontal" && stripCount == 3 ? 2 : 1;
+        File.WriteAllText(path, $$"""
+            {
+              "Volume": 73,
+              "MouseBindingsVersion": 1,
+              "MouseRegionCount": {{stripCount}},
+              "MouseRegionOrientation": "{{orientation}}",
+              "MouseBindings": {
+                "{{customStrip}}:RightClick": "",
+                "{{customStrip}}:WheelDown": "NextFrame",
+                "Global:RightClick": "ToggleMute"
+              }
+            }
+            """);
+        var store = new PlayerPreferencesStore(path);
+
+        var loaded = store.Load();
+
+        Assert.Equal(73, loaded.Volume);
+        Assert.Null(MouseBindingRules.GetAction("RightClick", customCell, loaded.MouseBindings));
+        Assert.Equal(ShortcutDefaults.ToggleMute, MouseBindingRules.GetAction("RightClick", otherCell, loaded.MouseBindings));
+        Assert.Equal(ShortcutDefaults.NextFrame, MouseBindingRules.GetAction("WheelDown", customCell, loaded.MouseBindings));
+        store.Save(loaded);
+        Assert.Equal(loaded.MouseBindings, store.Load().MouseBindings);
         Directory.Delete(Path.GetDirectoryName(path)!, recursive: true);
     }
 
@@ -293,8 +362,7 @@ public sealed class PlayerPreferencesStoreTests
         Assert.Equal(defaults.Shortcuts.OrderBy(pair => pair.Key), preferences.Shortcuts.OrderBy(pair => pair.Key));
         Assert.Null(preferences.ScreenshotDirectory);
         Assert.Equal(ScreenshotSaveModeRules.Original, preferences.ScreenshotSaveMode);
-        Assert.Equal("Vertical", preferences.MouseRegionOrientation);
-        Assert.Equal(2, preferences.MouseRegionCount);
+        Assert.Equal(defaults.MouseBindingsVersion, preferences.MouseBindingsVersion);
         Assert.Equal(MouseBindingDefaults.Create(), preferences.MouseBindings);
     }
 }

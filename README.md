@@ -24,13 +24,13 @@ Pantheon keeps the picture front and center. Its dark interface and red accents 
 | **Smart subtitles** | Load matching local subtitles, find subtitles through OpenSubtitles, or align external subtitles to the selected audio with bundled FFsubsync. |
 | **Visual seeking** | Scrub the timeline; hold and pull upward to reveal frame previews. Jump between chapters or step one frame at a time. |
 | **A queue that follows you** | Automatically queue videos from the same folder, drag to reorder, and import or export M3U playlists. |
-| **Pick up where you left off** | Remember playback positions, subtitle choices, speed and per-video subtitle timing. |
+| **Pick up where you left off** | Remember playback positions, subtitle choices and per-video subtitle timing. |
 | **Make it yours** | Change the accent color, auto-hide controls, keyboard shortcuts and mouse actions across configurable video regions. |
 | **Capture the moment** | Save subtitle-free PNGs at the source resolution. HDR frames use the player's SDR tone mapping. |
 
 ### Keep your next video close
 
-Pin the queue or reveal it at the right edge. Play a video immediately, reorder the rest, or save the sequence as a playlist.
+Open the queue from the title bar and pin it to keep it visible. Play a video immediately, reorder the rest, or save the sequence as a playlist.
 
 ![Pantheon with its pinned playback queue](docs/screenshots/queue.jpg)
 

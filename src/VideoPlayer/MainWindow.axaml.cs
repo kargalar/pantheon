@@ -17,19 +17,10 @@ using System.Text;
 
 namespace VideoPlayer;
 
-public readonly record struct QueueListItem(string Path, int Index)
-{
-    public string Name => System.IO.Path.GetFileName(Path);
-    public string Folder => System.IO.Path.GetDirectoryName(Path) ?? string.Empty;
-    public int Position => Index + 1;
-}
-
 public sealed partial class MainWindow : Window
 {
-    private const double HeaderRevealZoneHeight = 48;
+    private const double HeaderBarHeight = 48;
     private const double BottomRevealZoneHeight = 160;
-    private const double QueueRevealZoneWidth = 146;
-    private const double QueueDragThreshold = 5;
     private const ulong TrackListObservationId = 1;
     private const ulong ChapterListObservationId = 2;
     private const ulong ChapterObservationId = 3;
@@ -107,7 +98,13 @@ public sealed partial class MainWindow : Window
     private double? _discreteSeekTarget;
     private DateTime _lastDiscreteSeek = DateTime.MinValue;
     private double _subtitleDelaySeconds;
+    private int? _selectedAudioTrackId;
+    private string? _queueAudioLanguage;
+    private bool? _subtitlesVisible;
+    private bool SubtitlesVisible => _subtitlesVisible ?? _preferences.SubtitlesVisible;
+    private string? _pendingSubtitlePath;
     private string? _selectedExternalSubtitlePath;
+    private bool? _subtitlePathIsAutomatic;
     private int? _selectedSubtitleTrackId;
     private long _lastDisplayedPositionSecond = long.MinValue;
     private long _lastDisplayedDurationSecond = long.MinValue;
@@ -129,16 +126,11 @@ public sealed partial class MainWindow : Window
     private bool _bottomHoverActive;
     private bool _bottomActivityActive;
     private bool _queuePanelPinned;
-    private bool _queuePanelHoverActive;
+    private bool _queuePanelOpen;
     private WindowsKeyboardHook? _keyboardHook;
     private WindowsMouseHook? _mouseHook;
     private WindowsMonitorBrightness? _monitorBrightness;
     private SettingsWindow? _settingsWindow;
-    private IPointer? _queueDragPointer;
-    private Point _queueDragStart;
-    private int _queueDragIndex = -1;
-    private int _queueDragDestination = -1;
-    private bool _queueDragActive;
     private bool _cursorHidden;
     private Cursor? _cursorBeforeHide;
     private bool _updatingTrackSelectors;
@@ -176,6 +168,8 @@ public sealed partial class MainWindow : Window
         _subtitleHttpClient = subtitleHttpClient;
         _startupVideoPaths = MediaPathRules.ResolveExistingVideoPaths(startupVideoPaths);
         InitializeComponent();
+        // Pantheon loads local subtitles after inspecting the embedded tracks.
+        Player.SetPropertyString("sub-auto", "no");
         VideoSurface.RenderTransform = _incomingVideoTransform;
         OutgoingVideoFrame.RenderTransform = _outgoingVideoTransform;
         _videoTransitionTimer.Tick += OnVideoTransitionTick;
@@ -195,6 +189,7 @@ public sealed partial class MainWindow : Window
         _queuePlaylistPath = Path.Combine(AppStoragePaths.DataDirectory, "queue.m3u8");
         _playbackProgressLoadTask = _playbackProgressStore.LoadAsync();
         _preferences = _preferencesStore.Load();
+        Player.SetProperty("speed", _playbackSpeed);
         _preferencesUpdateTimer = new DispatcherTimer { Interval = PreferenceUpdateDebounce };
         _preferencesUpdateTimer.Tick += (_, _) => FlushPreferences();
         _queuePersistenceTimer = new DispatcherTimer { Interval = QueuePersistenceDebounce };
@@ -239,18 +234,7 @@ public sealed partial class MainWindow : Window
         };
         _panelFadeTimer.Tick += (_, _) => UpdatePanelFades();
 
-        QueuePanelPinButton.Click += (_, _) => ToggleQueuePanelPin();
-        OpenPlaylistButton.Click += async (_, _) => await OpenPlaylistAsync();
-        SavePlaylistButton.Click += async (_, _) => await SavePlaylistAsync();
-        QueueItems.AddHandler(PointerPressedEvent, OnQueuePointerPressed, RoutingStrategies.Tunnel, handledEventsToo: true);
-        QueueItems.AddHandler(PointerMovedEvent, OnQueuePointerMoved, RoutingStrategies.Tunnel, handledEventsToo: true);
-        QueueItems.AddHandler(PointerReleasedEvent, OnQueuePointerReleased, RoutingStrategies.Tunnel, handledEventsToo: true);
-        QueueItems.PointerCaptureLost += (_, _) => ClearQueueDrag();
-        QueueItems.DoubleTapped += (_, e) =>
-        {
-            var index = GetQueueItemIndex(e.Source);
-            if (index >= 0) PlayQueuedVideo(index);
-        };
+        InitializeQueuePanel();
         PlayButton.Click += (_, _) => TogglePlayback();
         TimeLabel.PointerEntered += OnTimeLabelPointerEntered;
         TimeLabel.PointerExited += OnTimeLabelPointerExited;
@@ -332,6 +316,7 @@ public sealed partial class MainWindow : Window
         _queueScanCancellation?.Cancel();
         _loadRequestGeneration++;
         CancelPendingPlaylistLoad();
+        ClearQueueDrag();
         EndTimelineDrag();
         _seekTimer.Stop();
         SaveCurrentProgress(force: true);
@@ -388,8 +373,6 @@ public sealed partial class MainWindow : Window
         VolumeSlider.Value = _preferences.Volume;
         _isMuted = _preferences.Muted || _preferences.Volume == 0;
         VolumeLabel.Text = _isMuted ? UiText.Muted : $"{_preferences.Volume}%";
-        _playbackSpeed = PlaybackSpeedRules.Clamp(_preferences.PlaybackSpeed);
-        UpdateSpeedLabel();
         UpdateSubtitleDelayTooltip();
         Player.ScreenshotTagColorspace.Set(true);
         Player.ScreenshotHighBitDepth.Set(true);
@@ -402,9 +385,9 @@ public sealed partial class MainWindow : Window
         ApplySubtitleVisibility();
         Player.SetProperty("volume", (long)_preferences.Volume);
         Player.SetProperty("mute", _isMuted);
-        Player.SetProperty("speed", _playbackSpeed);
         UpdateHardwareAccelerationButton();
         UpdateControlVisibility();
+        UpdateResponsiveLayout();
         UpdateQueuePanel();
         if (AutoFindSubtitlesCheckBox is not null && AutoFindSubtitlesCheckBox.IsChecked != _preferences.AutoFindSubtitles)
             AutoFindSubtitlesCheckBox.IsChecked = _preferences.AutoFindSubtitles;
@@ -678,7 +661,7 @@ public sealed partial class MainWindow : Window
         }
 
         _videoLoadPending = false;
-        LoadVideoCore(path, preserveQueue, scanSiblingVideos);
+        LoadVideoCore(path, preserveQueue, scanSiblingVideos, preservePlaybackSpeed: false);
         afterLoad?.Invoke();
     }
 
@@ -739,13 +722,17 @@ public sealed partial class MainWindow : Window
             _transitionMediaGeneration = _mediaLoadGeneration + 1;
             _ = FinishVideoTransitionAfterTimeoutAsync(_transitionMediaGeneration);
         }
-        LoadVideoCore(path, preserveQueue, scanSiblingVideos);
+        LoadVideoCore(path, preserveQueue, scanSiblingVideos, preservePlaybackSpeed: prepareQueue is not null);
         afterLoad?.Invoke();
     }
 
-    private void LoadVideoCore(string path, bool preserveQueue, bool scanSiblingVideos)
+    private void LoadVideoCore(string path, bool preserveQueue, bool scanSiblingVideos, bool preservePlaybackSpeed)
     {
-        if (!preserveQueue) _mediaHistory.Clear();
+        if (!preserveQueue)
+        {
+            _mediaHistory.Clear();
+            _queueAudioLanguage = null;
+        }
         EndTimelineDrag();
         ResetPreviewCache();
         SaveCurrentProgress(force: true);
@@ -759,7 +746,9 @@ public sealed partial class MainWindow : Window
         Interlocked.Increment(ref _subtitleSelectionGeneration);
         CancelSubtitleAutomation();
         _subtitleAutomationStarted = false;
+        _hasPreferredEmbeddedSubtitle = false;
         _subtitleMediaReady = false;
+        AudioTrackList.IsEnabled = SubtitleTrackList.IsEnabled = false;
         ResetSubtitleOverlays();
         _onlineSubtitleSearchPending = _preferences.AutoFindSubtitles;
         FindSubtitleButton.IsEnabled = false;
@@ -785,10 +774,17 @@ public sealed partial class MainWindow : Window
         _hasAppliedTrackPreferences = false;
         _loadedSubtitles.Clear();
         _pendingResume = _playbackProgressStore.Get(path);
+        _selectedAudioTrackId = _pendingResume?.AudioTrackId;
+        _pendingSubtitlePath = _pendingResume?.SubtitlePath;
         _selectedExternalSubtitlePath = null;
+        _subtitlePathIsAutomatic = _pendingResume?.SubtitlePathIsAutomatic;
         _selectedSubtitleTrackId = _pendingResume?.SubtitleTrackId;
         _secondarySubtitlePath = _pendingResume?.SecondarySubtitlePath;
         _secondarySubtitleTrackId = _pendingResume?.SecondarySubtitleTrackId;
+        _subtitlesVisible = _pendingResume?.SubtitlesVisible;
+        if (_subtitlesVisible is null && (_pendingSubtitlePath is not null || _selectedSubtitleTrackId > 0
+            || _secondarySubtitlePath is not null || _secondarySubtitleTrackId > 0))
+            _subtitlesVisible = true;
         _pendingResumeStartPositionSeconds = null;
         _pendingResumeTargetPositionSeconds = null;
         _subtitleDelaySeconds = 0;
@@ -797,7 +793,12 @@ public sealed partial class MainWindow : Window
         _activeVideoDecoderLogged = false;
         _playbackStatusUnavailableSince = DateTime.MinValue;
         Player.SetProperty("sub-delay", 0.0);
+        Player.SetPropertyString("aid", _selectedAudioTrackId == 0 ? "no" : "auto");
+        Player.SetPropertyString("sid", _selectedSubtitleTrackId == 0 ? "no" : "auto");
         Player.SetPropertyString("secondary-sid", "no");
+        if (!preservePlaybackSpeed) _playbackSpeed = 1.0;
+        Player.SetProperty("speed", _playbackSpeed);
+        UpdateSpeedLabel();
         Player.LoadFile(path).Invoke();
         RequestChapterListRefresh();
         Player.SetProperty("pause", false);
@@ -815,18 +816,9 @@ public sealed partial class MainWindow : Window
         DropHint.IsVisible = false;
         UpdatePlaybackButton();
         SeekSlider.IsEnabled = true;
-        _playbackSpeed = PlaybackSpeedRules.Clamp(_pendingResume?.PlaybackSpeed ?? _preferences.PlaybackSpeed);
-        Player.SetProperty("speed", _playbackSpeed);
         Player.SetProperty("volume", (long)_preferences.Volume);
         Player.SetProperty("mute", _preferences.Muted || _preferences.Volume == 0);
         ApplySubtitleVisibility();
-        UpdateSpeedLabel();
-        var matchingLocalSubtitle = MediaPathRules.FindMatchingSubtitleBesideVideo(path);
-        if (matchingLocalSubtitle is not null)
-        {
-            AddSubtitle(matchingLocalSubtitle, showInPlayer: true, isAutomatic: true);
-            ShowStatusNotification($"Klasördeki '{Path.GetFileName(matchingLocalSubtitle)}' altyazısı ile eşleşti");
-        }
         ScheduleQueuePersistence();
     }
 
@@ -857,7 +849,12 @@ public sealed partial class MainWindow : Window
             {
                 var advanceQueue = _isPlaying && !_isDraggingSeek && !_endOfFileHandled && !_videoLoadPending;
                 FinishPlayback();
-                _ = ObserveProgressPersistence(_playbackProgressStore.ScheduleRemove(_currentVideo));
+                var progress = (_hasAppliedTrackPreferences
+                    ? CapturePlaybackProgress(0)
+                    : _playbackProgressStore.Get(_currentVideo)).ForCompletedPlayback();
+                _ = ObserveProgressPersistence(progress is { } saved
+                    ? _playbackProgressStore.ScheduleSave(_currentVideo, saved)
+                    : _playbackProgressStore.ScheduleRemove(_currentVideo));
                 ScheduleQueuePersistence();
                 if (advanceQueue)
                     PlayNextQueuedVideo();
@@ -881,6 +878,7 @@ public sealed partial class MainWindow : Window
         FindSubtitleButton.IsEnabled = false;
         SynchronizeSubtitleButton.IsEnabled = false;
         _subtitleMediaReady = false;
+        AudioTrackList.IsEnabled = SubtitleTrackList.IsEnabled = false;
         ResetSubtitleOverlays();
         CancelSubtitleAutomation();
         _progressTimer.Stop();
@@ -939,13 +937,15 @@ public sealed partial class MainWindow : Window
             }
 
             _loadedSubtitles.Add(fullPath);
+            _pendingSubtitlePath = null;
             _selectedExternalSubtitlePath = fullPath;
             _selectedSubtitleTrackId = null;
             if (!isAutomatic)
             {
+                _subtitlePathIsAutomatic = false;
                 Interlocked.Increment(ref _subtitleSelectionGeneration);
             }
-            SavePreferences(_preferences with { SubtitlesVisible = showInPlayer });
+            _subtitlesVisible = showInPlayer;
             UpdateSubtitlePresentation();
             UpdateSubtitleDelayTooltip();
             if (!isAutomatic)
@@ -980,7 +980,13 @@ public sealed partial class MainWindow : Window
     private void ToggleSubtitles()
     {
         CancelSubtitleAutomation();
-        SavePreferences(_preferences with { SubtitlesVisible = !_preferences.SubtitlesVisible });
+        if (_currentVideo is null)
+            SavePreferences(_preferences with { SubtitlesVisible = !SubtitlesVisible });
+        else
+        {
+            _subtitlesVisible = !SubtitlesVisible;
+            SaveCurrentProgress(force: true);
+        }
         UpdateSubtitlePresentation();
         UpdateSubtitleDelayTooltip();
         if (SubtitlePickerPopup.IsOpen) RefreshSubtitlePickerContent();
@@ -1001,6 +1007,7 @@ public sealed partial class MainWindow : Window
     private void UpdatePlaybackButton()
     {
         UpdateMediaControls();
+        QueueCurrentStatus.Text = _isPlaying ? UiText.NowPlaying : UiText.QueueCurrentVideo;
         var action = _isPlaying ? UiText.Pause : UiText.Play;
         PlayButton.Content = _isPlaying ? "Ⅱ" : "▶";
         AutomationProperties.SetName(PlayButton, action);
@@ -1161,14 +1168,12 @@ public sealed partial class MainWindow : Window
     {
         volume = Math.Clamp(volume, 0, PlayerPreferences.MaximumVolume);
         var volumeChanged = _preferences.Volume != volume;
-        _preferences = _preferences with { Volume = volume };
         _isMuted = volume == 0;
-        _preferences = _preferences with { Muted = _isMuted };
+        SavePreferences(_preferences with { Volume = volume, Muted = _isMuted });
         VolumeLabel.Text = _isMuted ? UiText.Muted : $"{volume}%";
         if ((int)VolumeSlider.Value != volume) VolumeSlider.Value = volume;
         Player.SetProperty("volume", (long)volume);
         Player.SetProperty("mute", volume == 0);
-        SavePreferences(_preferences);
         if (volumeChanged && _currentVideo is not null)
             ShowVolumeNotification();
     }
@@ -1237,17 +1242,15 @@ public sealed partial class MainWindow : Window
 
     private void SetBrightness(int brightness)
     {
-        brightness = Math.Clamp(brightness, BrightnessWheelRules.MinimumBrightness, BrightnessWheelRules.MaximumBrightness);
-        var brightnessChanged = (int)BrightnessSlider.Value != brightness;
         BrightnessLabel.Text = $"{brightness}%";
-        if (brightnessChanged)
-            BrightnessSlider.Value = brightness;
-
         _monitorBrightness?.RequestBrightness(brightness);
 
-        if (brightnessChanged && _currentVideo is not null)
+        if (_currentVideo is not null)
             ShowBrightnessNotification(brightness);
     }
+
+    private void AdjustMouseBrightness(int adjustment) => BrightnessSlider.Value = Math.Clamp(
+        BrightnessSlider.Value + adjustment, BrightnessWheelRules.MinimumBrightness, BrightnessWheelRules.MaximumBrightness);
 
     private void ShowBrightnessNotification(int brightness)
     {
@@ -1511,27 +1514,22 @@ public sealed partial class MainWindow : Window
 
         if (!_hasAppliedTrackPreferences && _subtitleMediaReady && trackCount > 0)
         {
-            ApplyPreferredAudioTrack(audioTracks);
+            ApplyAudioTrackSelection(audioTracks);
+            int appliedAudioId;
+            try { appliedAudioId = Player.GetProperty<int>("current-tracks/audio/id"); }
+            catch (MpvException) { appliedAudioId = 0; }
+            for (var index = 0; index < audioTracks.Count; index++)
+                audioTracks[index] = audioTracks[index] with { IsSelected = audioTracks[index].Id == appliedAudioId };
 
-            if (_preferences.AudioTrackDisabled) Player.SetPropertyString("aid", "no");
-            if (_selectedExternalSubtitlePath is null && _selectedSubtitleTrackId is { } selectedTrackId)
-            {
-                if (selectedTrackId == 0)
-                    Player.SetPropertyString("sid", "no");
-                else if (subtitleTracks.Any(track => track.Id == selectedTrackId))
-                    Player.SetProperty("sid", (long)selectedTrackId);
-                else
-                    ApplyPreferredTrack(subtitleTracks, _preferences.PreferredSubtitleLanguage,
-                        _preferences.PreferredSubtitleTrackIndex, "sid");
-            }
-            else if (_selectedExternalSubtitlePath is null)
-                ApplyPreferredTrack(subtitleTracks, _preferences.PreferredSubtitleLanguage,
-                    _preferences.PreferredSubtitleTrackIndex, "sid");
+            ApplyPrimarySubtitleSelection(subtitleTracks);
             _hasAppliedTrackPreferences = true;
             primarySubtitleId = ReadCurrentSubtitleTrackId(secondary: false);
+            if (_secondarySubtitlePath is not null || _secondarySubtitleTrackId is not null)
+                RestoreSecondarySubtitle();
         }
 
         var secondarySubtitleId = ReadCurrentSubtitleTrackId(secondary: true);
+        AudioTrackList.IsEnabled = SubtitleTrackList.IsEnabled = _hasAppliedTrackPreferences && _subtitleMediaReady;
         UpdateSubtitlePresentation();
         var signature = string.Join('|', audioTracks.Select(track => $"{track.Id}:{track.Label}:{track.IsSelected}"))
             + $"||{primarySubtitleId}:{secondarySubtitleId}|" + string.Join('|', subtitleTracks.Select(track => $"{track.Id}:{track.Label}"));
@@ -1700,7 +1698,7 @@ public sealed partial class MainWindow : Window
             }
             var label = BuildTrackLabel(type, ordinal, title, language, codec, isDefault, isForced, isExternal, sourceTag);
             metadata.Add(new TrackMetadata(index, type,
-                new MediaTrackOption(id, label, isSelected, language, ordinal, title)));
+                new MediaTrackOption(id, label, isSelected, language, ordinal, title, isExternal, isForced, isDefault)));
         }
 
         return metadata;
@@ -1783,7 +1781,8 @@ public sealed partial class MainWindow : Window
 
     private void OnAudioTrackSelectionChanged()
     {
-        if (_updatingTrackSelectors || AudioTrackList.SelectedItem is not ListBoxItem item) return;
+        if (_updatingTrackSelectors || !_hasAppliedTrackPreferences || !_subtitleMediaReady
+            || AudioTrackList.SelectedItem is not ListBoxItem item) return;
         CancelSubtitleAutomation();
         _subtitleAutomationStarted = false;
         try
@@ -1791,24 +1790,15 @@ public sealed partial class MainWindow : Window
             if (item.Tag is MediaTrackOption track)
             {
                 Player.SetProperty("aid", (long)track.Id);
-                _preferences = _preferences with
-                {
-                    AudioTrackDisabled = false,
-                    PreferredAudioLanguage = track.Language,
-                    PreferredAudioTrackIndex = track.Ordinal
-                };
+                _selectedAudioTrackId = track.Id;
+                _queueAudioLanguage = MediaTrackLanguageRules.Identify(track.Language, track.Title);
             }
             else
             {
                 Player.SetPropertyString("aid", "no");
-                _preferences = _preferences with
-                {
-                    AudioTrackDisabled = true,
-                    PreferredAudioLanguage = null,
-                    PreferredAudioTrackIndex = 0
-                };
+                _selectedAudioTrackId = 0;
             }
-            SavePreferences(_preferences);
+            SaveCurrentProgress(force: true);
             AudioTrackPickerPopup.IsOpen = false;
             UpdateControlVisibility();
         }
@@ -1817,7 +1807,8 @@ public sealed partial class MainWindow : Window
 
     private void OnSubtitleTrackSelectionChanged()
     {
-        if (_updatingTrackSelectors || SubtitleTrackList.SelectedItem is not ListBoxItem item) return;
+        if (_updatingTrackSelectors || !_hasAppliedTrackPreferences || !_subtitleMediaReady
+            || SubtitleTrackList.SelectedItem is not ListBoxItem item) return;
         ApplySubtitleTrackSelection(item.Tag as MediaTrackOption);
     }
 
@@ -1841,12 +1832,8 @@ public sealed partial class MainWindow : Window
                 _selectedExternalSubtitlePath = null;
                 _selectedSubtitleTrackId = 0;
             }
-            SavePreferences(_preferences with
-            {
-                SubtitlesVisible = track is not null || ReadCurrentSubtitleTrackId(secondary: true) is not null,
-                PreferredSubtitleLanguage = track?.Language,
-                PreferredSubtitleTrackIndex = track?.Ordinal ?? 0
-            });
+            _subtitlePathIsAutomatic = _selectedExternalSubtitlePath is null ? null : false;
+            _subtitlesVisible = track is not null || ReadCurrentSubtitleTrackId(secondary: true) is not null;
             UpdateSubtitlePresentation();
             UpdateSubtitleDelayTooltip();
             SaveCurrentProgress(force: true);
@@ -1893,9 +1880,40 @@ public sealed partial class MainWindow : Window
         if (preferred is not null && !preferred.IsSelected) Player.SetProperty(property, (long)preferred.Id);
     }
 
-    private void ApplyPreferredAudioTrack(IReadOnlyList<MediaTrackOption> tracks)
+    private void ApplyAudioTrackSelection(IReadOnlyList<MediaTrackOption> tracks)
     {
+        if (_selectedAudioTrackId == 0)
+        {
+            Player.SetPropertyString("aid", "no");
+            return;
+        }
+        if (_selectedAudioTrackId is { } savedId && tracks.FirstOrDefault(track => track.Id == savedId) is { } savedTrack)
+        {
+            Player.SetProperty("aid", (long)savedId);
+            _queueAudioLanguage ??= MediaTrackLanguageRules.Identify(savedTrack.Language, savedTrack.Title);
+            return;
+        }
+        _selectedAudioTrackId = null;
+        if (_preferences.AudioTrackDisabled)
+        {
+            Player.SetPropertyString("aid", "no");
+            return;
+        }
         if (tracks.Count == 0) return;
+
+        if (_queueAudioLanguage is { } queueLanguage)
+        {
+            var match = tracks.Where(track => MediaTrackLanguageRules.Identify(track.Language, track.Title) == queueLanguage)
+                .OrderBy(track => MediaTrackPreferenceRules.IsCommentary(track.Title))
+                .ThenByDescending(track => track.IsDefault)
+                .FirstOrDefault();
+            if (match is not null)
+            {
+                if (!match.IsSelected) Player.SetProperty("aid", (long)match.Id);
+                return;
+            }
+        }
+
         var preferredTrackIndex = MediaTrackPreferenceRules.FindPreferredAudioTrackIndex(
             tracks,
             _preferences.PreferredAudioLanguage,
@@ -1908,28 +1926,18 @@ public sealed partial class MainWindow : Window
         if (preferred is not null && !preferred.IsSelected) Player.SetProperty("aid", (long)preferred.Id);
     }
 
-    private sealed record MediaTrackOption(int Id, string Label, bool IsSelected, string Language, int Ordinal, string Title = "");
+    private sealed record MediaTrackOption(int Id, string Label, bool IsSelected, string Language, int Ordinal,
+        string Title, bool IsExternal, bool IsForced, bool IsDefault);
     private sealed record TrackMetadata(int Index, string Type, MediaTrackOption Option);
 
     private void RestorePendingProgress(double duration)
     {
-        if (_currentVideo is null || _pendingResume is null || !_subtitleMediaReady) return;
+        if (_currentVideo is null || _pendingResume is null || !_subtitleMediaReady || duration <= 0) return;
         var loadedPath = Player.GetProperty<string>("path");
         if (!PathsEqual(loadedPath, _currentVideo)) return;
 
-        var savedSubtitlePath = _pendingResume?.SubtitlePath;
-        if (!string.IsNullOrWhiteSpace(savedSubtitlePath) && File.Exists(savedSubtitlePath))
-        {
-            AddSubtitle(savedSubtitlePath, _preferences.SubtitlesVisible, isAutomatic: true);
-        }
-
-        if (_pendingResume is not { } progress) return;
-        if (duration <= 0) return;
-        if (_secondarySubtitlePath is not null || _secondarySubtitleTrackId is not null)
-        {
-            if (!_hasAppliedTrackPreferences) RefreshTrackSelectors();
-            RestoreSecondarySubtitle();
-        }
+        if (!_hasAppliedTrackPreferences) RefreshTrackSelectors();
+        var progress = _pendingResume.Value;
         if (progress.PositionSeconds > 2 && progress.PositionSeconds < duration - 10)
         {
             _pendingResumeStartPositionSeconds = Player.GetProperty<double>("time-pos");
@@ -1941,6 +1949,9 @@ public sealed partial class MainWindow : Window
             _subtitleDelaySeconds = progress.SubtitleDelaySeconds;
             Player.SetProperty("sub-delay", _subtitleDelaySeconds);
             UpdateSubtitleDelayTooltip();
+            if (_subtitleAutomationStarted && _preferences.AutoSynchronizeSubtitles
+                && _selectedExternalSubtitlePath is not null && _subtitleDelaySeconds != 0)
+                SetSubtitleAutomationStatus(UiText.PreservingSavedManualSubtitleTiming);
         }
         _pendingResume = null;
         SaveCurrentProgress(force: true);
@@ -1951,7 +1962,7 @@ public sealed partial class MainWindow : Window
         double? positionSeconds = null,
         double? durationSeconds = null)
     {
-        if (_currentVideo is null || _endOfFileHandled ||
+        if (_currentVideo is null || _endOfFileHandled || !_hasAppliedTrackPreferences || _pendingResume is not null ||
             (!force && (DateTime.UtcNow - _lastProgressSave).TotalSeconds < 8)) return;
         try
         {
@@ -1974,11 +1985,7 @@ public sealed partial class MainWindow : Window
             }
             if (!double.IsFinite(position) || position < 2 || (duration > 0 && position >= duration - 10))
                 position = 0;
-            _ = ObserveProgressPersistence(_playbackProgressStore.ScheduleSave(
-                _currentVideo,
-                new PlaybackProgress(position, _subtitleDelaySeconds, _playbackSpeed,
-                    _selectedExternalSubtitlePath, _selectedSubtitleTrackId,
-                    _secondarySubtitlePath, _secondarySubtitleTrackId)));
+            _ = ObserveProgressPersistence(_playbackProgressStore.ScheduleSave(_currentVideo, CapturePlaybackProgress(position)));
             _lastProgressSave = DateTime.UtcNow;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
@@ -1992,6 +1999,13 @@ public sealed partial class MainWindow : Window
             _lastProgressSave = DateTime.UtcNow;
         }
     }
+
+    private PlaybackProgress CapturePlaybackProgress(double position) =>
+        new(position, _subtitleDelaySeconds, SubtitlePath: _selectedExternalSubtitlePath,
+            SubtitleTrackId: _selectedSubtitleTrackId, SecondarySubtitlePath: _secondarySubtitlePath,
+            SecondarySubtitleTrackId: _secondarySubtitleTrackId, AudioTrackId: _selectedAudioTrackId,
+            SubtitlesVisible: _subtitlesVisible,
+            SubtitlePathIsAutomatic: _selectedExternalSubtitlePath is null ? null : _subtitlePathIsAutomatic);
 
     private static async Task ObserveProgressPersistence(Task persistenceTask)
     {
@@ -2059,22 +2073,6 @@ public sealed partial class MainWindow : Window
             return;
         }
         UpdateMediaControls();
-    }
-
-    private void PlayQueuedVideo(int index)
-    {
-        if (index < 0 || index >= _queuedVideos.Count) return;
-        var path = _queuedVideos[index];
-        LoadVideo(path, preserveQueue: true, prepareQueue: () =>
-        {
-            if (index >= _queuedVideos.Count || !PathsEqual(_queuedVideos[index], path))
-                index = _queuedVideos.FindIndex(queuedPath => PathsEqual(queuedPath, path));
-            if (index < 0) return false;
-            _queuedVideos.RemoveAt(index);
-            RememberCurrentMedia(path);
-            _queueItemsDirty = true;
-            return true;
-        });
     }
 
     private void RememberCurrentMedia(string nextPath)
@@ -2147,125 +2145,6 @@ public sealed partial class MainWindow : Window
         _outgoingVideoBitmap = null;
     }
 
-    private void RemoveQueuedVideo(int index)
-    {
-        if (index < 0 || index >= _queuedVideos.Count) return;
-        _queuedVideos.RemoveAt(index);
-        _queueItemsDirty = true;
-        UpdateQueuePanel();
-        ScheduleQueuePersistence();
-    }
-
-    private void ReorderQueuedVideo(int index, int destination)
-    {
-        if (!QueueOrderRules.Move(_queuedVideos, index, destination)) return;
-        _queueItemsDirty = true;
-        UpdateQueuePanel();
-        ScheduleQueuePersistence();
-        QueueItems.SelectedIndex = destination;
-    }
-
-    private void OnQueueRemoveClick(object? sender, RoutedEventArgs e)
-    {
-        if (sender is Button { Tag: int index }) RemoveQueuedVideo(index);
-        e.Handled = true;
-    }
-
-    private void OnQueuePointerPressed(object? sender, PointerPressedEventArgs e)
-    {
-        if (e.KeyModifiers != KeyModifiers.None || !e.GetCurrentPoint(QueueItems).Properties.IsLeftButtonPressed) return;
-        var index = GetQueueItemIndex(e.Source);
-        if (index < 0) return;
-        _queueDragPointer = e.Pointer;
-        _queueDragIndex = index;
-        _queueDragDestination = index;
-        _queueDragStart = e.GetPosition(QueueItems);
-        _queueDragActive = false;
-        e.Pointer.Capture(QueueItems);
-    }
-
-    private void OnQueuePointerMoved(object? sender, PointerEventArgs e)
-    {
-        if (e.Pointer != _queueDragPointer || !e.GetCurrentPoint(QueueItems).Properties.IsLeftButtonPressed) return;
-        var position = e.GetPosition(QueueItems);
-        if (!_queueDragActive
-            && Math.Abs(position.X - _queueDragStart.X) < QueueDragThreshold
-            && Math.Abs(position.Y - _queueDragStart.Y) < QueueDragThreshold) return;
-        _queueDragActive = true;
-        var destination = GetQueueItemIndexAt(position.Y);
-        if (destination >= 0 && destination != _queueDragDestination)
-        {
-            _queueDragDestination = destination;
-            QueueItems.SelectedIndex = destination;
-        }
-        e.Handled = true;
-    }
-
-    private void OnQueuePointerReleased(object? sender, PointerReleasedEventArgs e)
-    {
-        if (e.Pointer != _queueDragPointer || e.InitialPressMouseButton != MouseButton.Left) return;
-        var source = _queueDragIndex;
-        var destination = _queueDragDestination;
-        var wasDragging = _queueDragActive;
-        ClearQueueDrag();
-        if (wasDragging)
-        {
-            ReorderQueuedVideo(source, destination);
-        }
-        else if (source >= 0)
-        {
-            PlayQueuedVideo(source);
-        }
-        e.Handled = true;
-    }
-
-    private int GetQueueItemIndex(object? source)
-    {
-        if (source is not Visual visual) return -1;
-        if ((visual as Control)?.DataContext is QueueListItem directItem)
-            return directItem.Index;
-        for (Visual? current = visual; current is not null && current != QueueItems; current = current.GetVisualParent())
-        {
-            if (current is Button) return -1;
-            if ((current as Control)?.DataContext is QueueListItem dataItem)
-                return dataItem.Index;
-            if (current is ListBoxItem item) return QueueItems.IndexFromContainer(item);
-        }
-        return -1;
-    }
-
-    private int GetQueueItemIndexAt(double y)
-    {
-        if (_queuedVideos.Count == 0) return -1;
-        if (y <= 0) return 0;
-        if (y >= QueueItems.Bounds.Height) return _queuedVideos.Count - 1;
-
-        var hitTarget = QueueItems.InputHitTest(new Point(QueueItems.Bounds.Width / 2, y)) as Visual;
-        for (var current = hitTarget; current is not null && current != QueueItems; current = current.GetVisualParent())
-        {
-            if (current is not ListBoxItem item) continue;
-            var index = QueueItems.IndexFromContainer(item);
-            if (index < 0) return -1;
-            var top = item.TranslatePoint(new Point(0, 0), QueueItems);
-            if (top is not { } point) return index;
-            return y < point.Y + item.Bounds.Height / 2
-                ? index
-                : Math.Min(index + 1, _queuedVideos.Count - 1);
-        }
-
-        return -1;
-    }
-
-    private void ClearQueueDrag()
-    {
-        var pointer = _queueDragPointer;
-        _queueDragPointer = null;
-        _queueDragIndex = -1;
-        _queueDragDestination = -1;
-        _queueDragActive = false;
-        pointer?.Capture(null);
-    }
-
     private async Task AddSiblingVideosToQueueAsync(
         string videoPath,
         long generation,
@@ -2314,13 +2193,6 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private void ToggleQueuePanelPin()
-    {
-        _queuePanelPinned = !_queuePanelPinned;
-        if (_queuePanelPinned) _queuePanelHoverActive = false;
-        UpdateQueuePanel();
-    }
-
     private void ApplyVideoDisplayPreferences()
     {
         var aspectRatio = VideoDisplayRules.NormalizeAspectRatio(_preferences.VideoAspectRatio);
@@ -2328,33 +2200,6 @@ public sealed partial class MainWindow : Window
         var scaleMode = VideoDisplayRules.NormalizeScaleMode(_preferences.VideoScaleMode);
         Player.SetProperty("keepaspect", scaleMode != VideoDisplayRules.StretchScaleMode);
         Player.SetProperty("panscan", scaleMode == VideoDisplayRules.FillScaleMode ? 1.0 : 0.0);
-    }
-
-    private void UpdateQueuePanel()
-    {
-        QueuePanelPinButton.Content = _queuePanelPinned ? "●" : "◇";
-        var pinAction = _queuePanelPinned ? UiText.UnpinPanel : UiText.PinPanel;
-        AutomationProperties.SetName(QueuePanelPinButton, pinAction);
-        ToolTip.SetTip(QueuePanelPinButton, pinAction);
-        QueueCurrentLabel.Text = _currentVideo is null ? UiText.NowPlaying : UiText.Format(UiText.NowPlayingFormat, Path.GetFileName(_currentVideo));
-        QueueCurrentFolderLabel.Text = _currentVideo is null ? string.Empty : Path.GetDirectoryName(_currentVideo) ?? string.Empty;
-        QueueItemsCountLabel.Text = _queuedVideos.Count == 1
-            ? UiText.Format(UiText.QueueItemCountSingularFormat, _queuedVideos.Count)
-            : UiText.Format(UiText.QueueItemCountFormat, _queuedVideos.Count);
-        QueueEmptyNotice.IsVisible = _queuedVideos.Count == 0;
-        QueueItems.IsVisible = _queuedVideos.Count > 0;
-        if (_queueItemsDirty)
-        {
-            QueueItems.ItemsSource = _queuedVideos.Select((path, index) => new QueueListItem(path, index)).ToArray();
-            _queueItemsDirty = false;
-        }
-        RootPanel.ColumnDefinitions[1].Width = _queuePanelPinned ? GridLength.Auto : new GridLength(0);
-        VideoFrame.SetValue(Grid.ColumnSpanProperty, _queuePanelPinned ? 1 : 2);
-        QueuePanel.SetValue(Grid.ColumnProperty, _queuePanelPinned ? 1 : 0);
-        QueuePanel.SetValue(Grid.ColumnSpanProperty, _queuePanelPinned ? 1 : 2);
-        var showQueuePanel = _queuePanelPinned || _queuePanelHoverActive;
-        TransitionPanelVisibility(QueuePanel, showQueuePanel, !_queuePanelPinned);
-        UpdateMediaControls();
     }
 
     private void ScheduleQueuePersistence()
@@ -2469,10 +2314,10 @@ public sealed partial class MainWindow : Window
     private void UpdateSubtitleDelayTooltip()
     {
         SubtitleButton.Content = "CC";
-        SubtitleButton.Foreground = _preferences.SubtitlesVisible
+        SubtitleButton.Foreground = SubtitlesVisible
             ? new SolidColorBrush(Color.Parse(_preferences.AccentColor))
             : Brush.Parse("#A7A7A7");
-        var action = _preferences.SubtitlesVisible ? UiText.HideSubtitles : UiText.ShowSubtitles;
+        var action = SubtitlesVisible ? UiText.HideSubtitles : UiText.ShowSubtitles;
         AutomationProperties.SetName(SubtitleButton, action);
         var delay = _subtitleDelaySeconds.ToString("+0.00;-0.00;0.00", CultureInfo.InvariantCulture);
         ToolTip.SetTip(SubtitleButton, UiText.Format(UiText.SubtitleTimingTooltipFormat, action, delay)
@@ -2510,6 +2355,13 @@ public sealed partial class MainWindow : Window
 
         var canAccept = containsPlaylist || MediaDropRules.CanAccept(containsVideo, containsSubtitle, _currentVideo is not null);
         e.DragEffects = canAccept ? DragDropEffects.Copy : DragDropEffects.None;
+        var overQueue = containsVideo && !containsPlaylist && IsQueuePanelDrop(e);
+        SetQueueDropHighlight(overQueue);
+        if (overQueue)
+        {
+            DropOverlay.IsVisible = false;
+            return;
+        }
         DropOverlay.IsVisible = canAccept;
         var showVideoZones = canAccept && containsVideo && !containsPlaylist && _currentVideo is not null;
         VideoDropZones.IsVisible = showVideoZones;
@@ -2529,11 +2381,16 @@ public sealed partial class MainWindow : Window
 
     private bool IsQueueDrop(DragEventArgs e) => e.GetPosition(VideoFrame).Y >= VideoFrame.Bounds.Height / 2;
 
-    private void OnDragLeave(object? sender, RoutedEventArgs e) => DropOverlay.IsVisible = false;
+    private void OnDragLeave(object? sender, RoutedEventArgs e)
+    {
+        DropOverlay.IsVisible = false;
+        SetQueueDropHighlight(false);
+    }
 
     private void OnDrop(object? sender, DragEventArgs e)
     {
         DropOverlay.IsVisible = false;
+        SetQueueDropHighlight(false);
         var paths = e.DataTransfer.TryGetFiles()?.Select(file => file.Path.LocalPath).ToArray() ?? [];
         var playlistPaths = paths.Where(M3uPlaylistFile.IsPlaylistPath).Where(File.Exists).ToArray();
         if (playlistPaths.Length > 0)
@@ -2547,13 +2404,9 @@ public sealed partial class MainWindow : Window
         var subtitles = paths.Where(MediaPathRules.IsSupportedSubtitle).ToArray();
         if (videos.Length > 0)
         {
-            if (_currentVideo is not null && IsQueueDrop(e))
+            if (IsQueuePanelDrop(e) || _currentVideo is not null && IsQueueDrop(e))
             {
-                var addedCount = QueueOrderRules.AppendUniquePaths(_queuedVideos,
-                    videos.Where(path => !PathsEqual(_currentVideo, path)));
-                _queueItemsDirty |= addedCount > 0;
-                UpdateQueuePanel();
-                if (addedCount > 0) ScheduleQueuePersistence();
+                AddVideosToQueue(videos);
                 return;
             }
             LoadVideo(videos[0], afterLoad: () =>
@@ -2577,6 +2430,12 @@ public sealed partial class MainWindow : Window
         if (e.Key == Key.Escape && (SubtitlePickerPopup.IsOpen || AudioTrackPickerPopup.IsOpen))
         {
             ClosePickerPopups();
+            e.Handled = true;
+            return;
+        }
+        if (HandleQueueKey(e))
+        {
+            _rightCtrlTap.Cancel();
             e.Handled = true;
             return;
         }
@@ -2717,7 +2576,9 @@ public sealed partial class MainWindow : Window
 
     private void UpdateResponsiveLayout()
     {
-        var width = Bounds.Width;
+        UpdateQueuePlacement();
+        var queueWidth = QueuePanel.Width + QueuePanel.Margin.Left + QueuePanel.Margin.Right;
+        var width = Bounds.Width - (IsQueuePanelPinned ? queueWidth : 0);
         BrightnessControl.IsVisible = width >= 720;
         VolumeControl.IsVisible = width >= 560;
         TimeLabel.IsVisible = width >= 440;
@@ -2872,17 +2733,6 @@ public sealed partial class MainWindow : Window
             }
             if (SubtitlePickerPopup.IsOpen && !SubtitleButton.IsPointerOver)
                 SubtitlePickerPopup.IsOpen = false;
-
-            if (pressed.GetCurrentPoint(RootPanel).Properties.IsLeftButtonPressed)
-            {
-                var pos = pressed.GetPosition(RootPanel);
-                if (IsPointerInQueueRevealZone(pos.X, pos.Y))
-                {
-                    _queuePanelHoverActive = true;
-                    UpdateQueuePanel();
-                    pressed.Handled = true;
-                }
-            }
         }
     }
 
@@ -2920,45 +2770,24 @@ public sealed partial class MainWindow : Window
         var bottomContextMenuOpen = BottomBar.ContextMenu?.IsOpen == true;
         var headerHovered = pointerWithinWindow && IsPointerInside(HeaderBar, pointerX, pointerY);
         var bottomHovered = pointerWithinWindow && IsPointerInside(BottomBar, pointerX, pointerY);
-        var queuePanelWidth = QueuePanel.Bounds.Width > 0 ? QueuePanel.Bounds.Width + 10 : 302;
-        var queueHovered = pointerWithinWindow
-            && (IsPointerInside(QueuePanel, pointerX, pointerY)
-                || (_queuePanelHoverActive && pointerX >= RootPanel.Bounds.Width - queuePanelWidth));
         var pointerOverVideo = pointerWithinWindow && IsPointerInside(VideoFrame, pointerX, pointerY);
         var headerActive = _preferences.AutoHideHeader
-            && (headerContextMenuOpen || pointerWithinWindow && (headerHovered || pointerY <= HeaderRevealZoneHeight));
+            && (headerContextMenuOpen || pointerWithinWindow && (headerHovered || pointerY <= HeaderBarHeight));
         var audioTrackPickerOpen = AudioTrackPickerPopup.IsOpen;
         var bottomActive = _preferences.AutoHideBottom
             && (bottomContextMenuOpen || SubtitlePickerPopup.IsOpen || audioTrackPickerOpen || pointerWithinWindow
                 && (bottomHovered || pointerY >= RootPanel.Bounds.Height - BottomRevealZoneHeight));
-        var queueActive = !_queuePanelPinned
-            && _queuePanelHoverActive
-            && pointerWithinWindow
-            && !bottomHovered
-            && queueHovered;
-        if (headerActive == _headerHoverActive && bottomActive == _bottomHoverActive && queueActive == _queuePanelHoverActive) return;
+        if (headerActive == _headerHoverActive && bottomActive == _bottomHoverActive) return;
 
         _headerHoverActive = headerActive;
         _bottomHoverActive = bottomActive;
-        _queuePanelHoverActive = queueActive;
         UpdateControlVisibility();
-        UpdateQueuePanel();
     }
 
     private static bool IsPointerInside(Control control, double pointerX, double pointerY) =>
         control.IsVisible
         && pointerX >= control.Bounds.X && pointerX <= control.Bounds.Right
         && pointerY >= control.Bounds.Y && pointerY <= control.Bounds.Bottom;
-
-    private bool IsPointerInQueueRevealZone(double pointerX, double pointerY)
-    {
-        if (_queuePanelPinned || _queuePanelHoverActive) return false;
-        if (WindowState == WindowState.Normal && CanResize && pointerX >= Bounds.Width - 8) return false;
-        if (IsPointerInside(HeaderBar, pointerX, pointerY) || IsPointerInside(BottomBar, pointerX, pointerY)) return false;
-        return pointerX >= RootPanel.Bounds.Width - QueueRevealZoneWidth
-            && pointerX <= RootPanel.Bounds.Width
-            && pointerY >= 0 && pointerY <= RootPanel.Bounds.Height;
-    }
 
     private void TransitionPanelVisibility(Control panel, bool visible, bool shouldAutoHide)
     {
@@ -3041,10 +2870,10 @@ public sealed partial class MainWindow : Window
         var showBottom = _endOfFileHandled || _isDraggingSeek || !autoHideBottom || _bottomHoverActive || _bottomActivityActive
             || SubtitlePickerPopup.IsOpen || AudioTrackPickerPopup.IsOpen;
 
-        RootPanel.RowDefinitions[0].Height = autoHideHeader ? new GridLength(0) : new GridLength(48);
+        RootPanel.RowDefinitions[0].Height = autoHideHeader ? new GridLength(0) : new GridLength(HeaderBarHeight);
         RootPanel.RowDefinitions[2].Height = autoHideBottom ? new GridLength(0) : GridLength.Auto;
         HeaderBar.SetValue(Grid.RowProperty, autoHideHeader ? 1 : 0);
-        HeaderBar.Height = 48;
+        HeaderBar.Height = HeaderBarHeight;
         HeaderBar.VerticalAlignment = Avalonia.Layout.VerticalAlignment.Top;
         HeaderBar.ZIndex = 5;
         BottomBar.SetValue(Grid.RowProperty, autoHideBottom ? 1 : 2);
@@ -3111,23 +2940,17 @@ public sealed partial class MainWindow : Window
         if (gesture == MouseGesture.RightClick
             && TryShowSentenceCard(RootPanel.PointToClient(new PixelPoint(screenX, screenY))))
             return true;
-        if (gesture == MouseGesture.LeftClick && _vocabulary.Settings.Enabled
-            && HitTestWordChip(RootPanel.PointToClient(new PixelPoint(screenX, screenY))) is not null)
-            return false;
-
-        var isFarRight = screenX >= rootBottomRight.X - QueueRevealZoneWidth;
-        var isResizeEdge = WindowState == WindowState.Normal && CanResize && screenX >= rootBottomRight.X - 8;
-        if (gesture == MouseGesture.LeftClick && !_queuePanelPinned && !_queuePanelHoverActive && isFarRight && !isResizeEdge)
+        if (gesture == MouseGesture.LeftClick)
         {
-            _queuePanelHoverActive = true;
-            UpdateQueuePanel();
-            return true;
+            var pointer = new PixelPoint(screenX, screenY);
+            if (GetResizeEdge(this.PointToClient(pointer)) is not null
+                || _vocabulary.Settings.Enabled && HitTestWordChip(RootPanel.PointToClient(pointer)) is not null)
+                return false;
         }
 
-        var relativeX = width > 0 ? (screenX - topLeft.X) / width : 0;
-        var relativeY = height > 0 ? (screenY - topLeft.Y) / height : 0;
-        var action = MouseBindingRules.FindAction(gesture.ToString(), relativeX, relativeY, insideVideo,
-            _preferences.MouseRegionOrientation, _preferences.MouseRegionCount, _preferences.MouseBindings);
+        var relativeX = (double)(screenX - topLeft.X) / width;
+        var relativeY = (double)(screenY - topLeft.Y) / height;
+        var action = MouseBindingRules.FindAction(gesture.ToString(), relativeX, relativeY, insideVideo, _preferences.MouseBindings);
         return action is not null && ExecuteAction(action);
     }
 
@@ -3159,6 +2982,8 @@ public sealed partial class MainWindow : Window
             case ShortcutDefaults.SeekLongForward: Seek(30); break;
             case ShortcutDefaults.SpeedDown: AdjustPlaybackSpeed(-_preferences.PlaybackSpeedStep); break;
             case ShortcutDefaults.SpeedUp: AdjustPlaybackSpeed(_preferences.PlaybackSpeedStep); break;
+            case MouseBindingDefaults.SpeedDown: AdjustPlaybackSpeed(-MouseBindingDefaults.SpeedStep); break;
+            case MouseBindingDefaults.SpeedUp: AdjustPlaybackSpeed(MouseBindingDefaults.SpeedStep); break;
             case ShortcutDefaults.SpeedReset: SetPlaybackSpeed(1.0); break;
             case ShortcutDefaults.CaptureFrame: _ = CaptureFrameAsync(); break;
             case ShortcutDefaults.OpenVideo: _ = OpenVideoAsync(); break;
@@ -3170,6 +2995,14 @@ public sealed partial class MainWindow : Window
                 break;
             case ShortcutDefaults.VolumeUp:
                 SetVolume(_preferences.Volume + PlayerPreferences.VolumeAdjustmentStep);
+                break;
+            case MouseBindingDefaults.VolumeDown: SetVolume(_preferences.Volume - MouseBindingDefaults.VolumeStep); break;
+            case MouseBindingDefaults.VolumeUp: SetVolume(_preferences.Volume + MouseBindingDefaults.VolumeStep); break;
+            case MouseBindingDefaults.BrightnessDown when _monitorBrightness?.IsSupported == true:
+                AdjustMouseBrightness(-MouseBindingDefaults.BrightnessStep);
+                break;
+            case MouseBindingDefaults.BrightnessUp when _monitorBrightness?.IsSupported == true:
+                AdjustMouseBrightness(MouseBindingDefaults.BrightnessStep);
                 break;
             case ShortcutDefaults.SubtitleDelayEarlier: AdjustSubtitleDelay(-1); break;
             case ShortcutDefaults.SubtitleDelayLater: AdjustSubtitleDelay(1); break;
@@ -3189,10 +3022,8 @@ public sealed partial class MainWindow : Window
     private void SetPlaybackSpeed(double speed)
     {
         _playbackSpeed = PlaybackSpeedRules.Clamp(speed);
-        _preferences = _preferences with { PlaybackSpeed = _playbackSpeed };
         Player.SetProperty("speed", _playbackSpeed);
         UpdateSpeedLabel();
-        SavePreferences(_preferences);
         if (_currentVideo is not null)
         {
             ShowSpeedNotification();
